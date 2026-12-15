@@ -1,0 +1,41 @@
+{
+  "manifest_version": "0.2",
+  "name": "winglide",
+  "display_name": "WinGlide — Native Windows Desktop Agent",
+  "version": "0.1.0",
+  "description": "Pure-Rust, zero-focus Windows desktop MCP server, luminous white-glass voice orb & visual copilot. Official UIA + PrintWindow/WGC control across every Windows app without stealing your mouse, DXGI dirty-rect ROI fast loop, capture-invisible Coach & Takeover HUD, Double-Esc kill switch & Alt+Q Revision Fence.",
+  "author": {
+    "name": "Lkkisme",
+    "url": "https://github.com/Lkkisme/winglide"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Lkkisme/winglide"
+  },
+  "homepage": "https://github.com/Lkkisme/winglide",
+  "license": "MIT OR Apache-2.0",
+  "compatibility": {
+    "platforms": ["win32"]
+  },
+  "server": {
+    "type": "binary",
+    "entry_point": "server/winglide.exe",
+    "mcp_config": {
+      "command": "${__dirname}/server/winglide.exe",
+      "args": ["--stdio", "--mode", "review"]
+    }
+  },
+  "tools": [
+    { "name": "winglide_windows", "description": "List, bind, or launch Windows desktop apps in the background without stealing focus." },
+    { "name": "winglide_snapshot", "description": "Capture Set-of-Mark screenshot and UI Automation control legend with epoch deltas." },
+    { "name": "winglide_click", "description": "Zero-focus UIA click/menu action with Guide/Review/Auto trust modes." },
+    { "name": "winglide_type", "description": "Readback-verified background typing or Win+V-private clipboard paste." },
+    { "name": "winglide_scroll_hotkey", "description": "Scroll via UIA ScrollPattern or send keyboard shortcuts." },
+    { "name": "winglide_wait_change", "description": "Wait for DXGI dirty-rect or background frame pixel changes." },
+    { "name": "winglide_pipeline", "description": "Run multi-step desktop sequences in one zero-roundtrip call." },
+    { "name": "winglide_overlay", "description": "Draw capture-invisible anti-aliased glowing Coach shapes and radar boxes." },
+    { "name": "winglide_run_script", "description": "Execute zero-net/zero-fs Rhai desktop recipes with LoopGuard and APP.md playbooks." },
+    { "name": "winglide_fast_loop", "description": "Run closed-loop visual desktop automation via BYOK API or local Ollama." },
+    { "name": "winglide_status", "description": "Inspect trust mode, bound window, human-yield, and Double-Esc kill-switch state." }
+  ]
+}

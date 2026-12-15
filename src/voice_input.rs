@@ -1,0 +1,1005 @@
+//! Pure-Rust event-driven WASAPI push-to-talk audio capture, gain-invariant relative loudness
+//! tracking, zero-weight P10 adaptive silence trimming, and unified BYOK / local HTTP STT routing.
+//!
+//! Design invariants:
+//! - Zero external audio crates (`cpal`/`hound`) and zero bundled ML weights (`<150 KB` footprint).
+//! - Reads the Windows audio device's native mix format (`GetMixFormat`) so Realtek/Bluetooth/RDP
+//!   devices never record digital silence from forced format mismatches.
+//! - Microphone is opened ONLY while actively speaking and unconditionally stopped in `Drop`.
+//! - Relative loudness `L_t = clamp((s_t - b_t)/(s_t + b_t + 1e-5), 0, 1)` works across both 0 dB
+//!   studio mics and high-gain headsets without hardcoded dB floors.
+
+use crate::types::{WinglideError, WinglideResult};
+use base64::Engine as _;
+use serde_json::Value;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Target sample rate for compact speech-to-text upload (16 kHz mono 16-bit PCM WAV).
+pub const TARGET_STT_SAMPLE_RATE: u32 = 16_000;
+/// Maximum single push-to-talk utterance duration to bound RAM (120 seconds).
+pub const MAX_UTTERANCE_SECS: usize = 120;
+/// Dead-mic signal threshold (`-65 dBFS`, above quiet room thermal floor, catches all-zero streams).
+pub const DEAD_MIC_PEAK_THRESHOLD: f32 = 0.00056;
+/// Continuous dead-mic duration before surfacing a gentle "Mic muted?" notice.
+pub const DEAD_MIC_WARN_SECS: f32 = 3.0;
+/// Hold-vs-tap split threshold (ms): holding `>= 300ms` commits on key release; tapping `< 300ms`
+/// latches hands-free dictation until the next hotkey tap or `Esc`.
+pub const HOLD_TO_TALK_THRESHOLD_MS: u64 = 300;
+
+/// Gain-invariant relative loudness envelope for 60 fps liquid orb animation.
+///
+/// Tracks a fast-attack / slow-release speech envelope `s_t` against a slow 0.8s ambient baseline
+/// `b_t`, emitting `L_t = clamp((s_t - b_t) / (s_t + b_t + 1e-5), 0, 1)`.
+#[derive(Debug, Clone)]
+pub struct LoudnessTracker {
+    fast: f32,
+    baseline: f32,
+    initialized: bool,
+}
+
+impl Default for LoudnessTracker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LoudnessTracker {
+    pub fn new() -> Self {
+        Self {
+            fast: 0.0,
+            baseline: 0.0,
+            initialized: false,
+        }
+    }
+
+    pub fn update(&mut self, rms: f32, dt_secs: f32) -> f32 {
+        let e = rms.max(0.0);
+        let dt = dt_secs.clamp(0.001, 0.25);
+        if !self.initialized {
+            self.fast = e;
+            self.baseline = e;
+            self.initialized = true;
+            return 0.0;
+        }
+        let tau_s = if e > self.fast { 0.03 } else { 0.16 };
+        let alpha_s = 1.0 - (-dt / tau_s).exp();
+        self.fast += alpha_s * (e - self.fast);
+
+        let alpha_b = 1.0 - (-dt / 0.80).exp();
+        self.baseline += alpha_b * (e - self.baseline);
+
+        ((self.fast - self.baseline) / (self.fast + self.baseline + 1e-5)).clamp(0.0, 1.0)
+    }
+}
+
+/// Detects muted or unauthorized microphones cleanly without false-alarming quiet rooms.
+#[derive(Debug, Clone)]
+pub struct SignalWatch {
+    silent_secs: f32,
+    ever_heard: bool,
+}
+
+impl Default for SignalWatch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SignalWatch {
+    pub fn new() -> Self {
+        Self {
+            silent_secs: 0.0,
+            ever_heard: false,
+        }
+    }
+
+    /// Returns `true` when the microphone appears muted/dead (`peak < -65 dBFS` for >= 3.0s).
+    pub fn observe(&mut self, peak: f32, dt_secs: f32) -> bool {
+        if peak >= DEAD_MIC_PEAK_THRESHOLD {
+            self.ever_heard = true;
+            self.silent_secs = 0.0;
+            return false;
+        }
+        if self.ever_heard {
+            return false;
+        }
+        self.silent_secs += dt_secs.max(0.0);
+        self.silent_secs >= DEAD_MIC_WARN_SECS
+    }
+}
+
+/// Zero-hook dual-mode trigger state machine (Long-hold = Push-to-Talk, Short-tap = Hands-free lock).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriggerState {
+    Idle,
+    Holding { started_ms: u64 },
+    HandsFreeLocked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriggerAction {
+    None,
+    StartListening,
+    EnterHandsFree,
+    CommitAndStop,
+    Cancel,
+}
+
+#[derive(Debug, Clone)]
+pub struct DualModeTrigger {
+    state: TriggerState,
+}
+
+impl Default for DualModeTrigger {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DualModeTrigger {
+    pub fn new() -> Self {
+        Self {
+            state: TriggerState::Idle,
+        }
+    }
+
+    pub fn state(&self) -> TriggerState {
+        self.state
+    }
+
+    pub fn on_hotkey_press(&mut self, now_ms: u64) -> TriggerAction {
+        match self.state {
+            TriggerState::Idle => {
+                self.state = TriggerState::Holding { started_ms: now_ms };
+                TriggerAction::StartListening
+            }
+            TriggerState::Holding { .. } | TriggerState::HandsFreeLocked => {
+                self.state = TriggerState::Idle;
+                TriggerAction::CommitAndStop
+            }
+        }
+    }
+
+    pub fn on_hotkey_release(&mut self, now_ms: u64) -> TriggerAction {
+        if let TriggerState::Holding { started_ms } = self.state {
+            let held = now_ms.saturating_sub(started_ms);
+            if held >= HOLD_TO_TALK_THRESHOLD_MS {
+                self.state = TriggerState::Idle;
+                return TriggerAction::CommitAndStop;
+            }
+            self.state = TriggerState::HandsFreeLocked;
+            return TriggerAction::EnterHandsFree;
+        }
+        TriggerAction::None
+    }
+
+    pub fn on_cancel(&mut self) -> TriggerAction {
+        if self.state != TriggerState::Idle {
+            self.state = TriggerState::Idle;
+            return TriggerAction::Cancel;
+        }
+        TriggerAction::None
+    }
+
+    /// Re-anchors the hold timer once microphone capture is actually running.
+    /// If the user already released the hotkey during slow Bluetooth/USB mic initialization,
+    /// transitions cleanly to `HandsFreeLocked` instead of falsely committing 0ms audio.
+    pub fn mark_capture_ready(&mut self, ready_ms: u64, key_still_down: bool) -> bool {
+        if matches!(self.state, TriggerState::Holding { .. }) {
+            if key_still_down {
+                self.state = TriggerState::Holding { started_ms: ready_ms };
+                false
+            } else {
+                self.state = TriggerState::HandsFreeLocked;
+                true
+            }
+        } else {
+            matches!(self.state, TriggerState::HandsFreeLocked)
+        }
+    }
+}
+
+/// Resample mono `f32` samples from `src_rate` to `16 kHz`.
+/// Uses exact `[1, 2, 1]/4` anti-aliasing decimation for the 90%+ common 48 kHz desktop mix rate,
+/// and clean linear interpolation for arbitrary device sample rates (e.g. 44.1 kHz, 16 kHz, 96 kHz).
+pub fn resample_to_16k_mono(samples: &[f32], src_rate: u32) -> Vec<f32> {
+    if samples.is_empty() || src_rate == 0 {
+        return Vec::new();
+    }
+    if src_rate == TARGET_STT_SAMPLE_RATE {
+        return samples.to_vec();
+    }
+    if src_rate == 48_000 {
+        let out_len = samples.len() / 3;
+        let mut out = Vec::with_capacity(out_len);
+        for n in 0..out_len {
+            let c = n * 3;
+            let prev = if c > 0 { samples[c - 1] } else { samples[c] };
+            let cur = samples[c];
+            let next = samples.get(c + 1).copied().unwrap_or(cur);
+            out.push(0.25 * prev + 0.5 * cur + 0.25 * next);
+        }
+        return out;
+    }
+    let ratio = src_rate as f64 / TARGET_STT_SAMPLE_RATE as f64;
+    let out_len = ((samples.len() as f64) / ratio).floor() as usize;
+    let mut out = Vec::with_capacity(out_len);
+    for n in 0..out_len {
+        let pos = (n as f64) * ratio;
+        let idx = pos.floor() as usize;
+        let frac = (pos - idx as f64) as f32;
+        let a = samples[idx.min(samples.len() - 1)];
+        let b = samples[(idx + 1).min(samples.len() - 1)];
+        out.push(a + (b - a) * frac);
+    }
+    out
+}
+
+/// Zero-weight P10 adaptive silence trimmer (eliminates Whisper silence hallucinations & shrinks
+/// uploads 3-6x while preserving 300ms leading / 450ms trailing natural speech margins).
+///
+/// Returns `None` when fewer than 8 active 30ms frames (`240ms`) exceed the adaptive threshold
+/// `tau = clamp(3.0 * P10, 0.0015, 0.020)`.
+pub fn trim_silence_p10(samples_16k: &[f32]) -> Option<Vec<f32>> {
+    const FRAME_SAMPLES: usize = 480; // 30ms at 16 kHz
+    const MIN_SPEECH_FRAMES: usize = 8; // 240ms
+    const LEAD_MARGIN_FRAMES: usize = 10; // 300ms
+    const TRAIL_MARGIN_FRAMES: usize = 15; // 450ms
+
+    let num_frames = samples_16k.len() / FRAME_SAMPLES;
+    if num_frames < MIN_SPEECH_FRAMES {
+        return None;
+    }
+    let mut rms_frames = Vec::with_capacity(num_frames);
+    for k in 0..num_frames {
+        let frame = &samples_16k[k * FRAME_SAMPLES..(k + 1) * FRAME_SAMPLES];
+        let sq: f32 = frame.iter().map(|&x| x * x).sum();
+        rms_frames.push((sq / FRAME_SAMPLES as f32).sqrt());
+    }
+    let mut sorted = rms_frames.clone();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let p10_idx = ((sorted.len() as f32 * 0.10).floor() as usize).min(sorted.len() - 1);
+    // Cap ambient noise floor at 0.0035 so tight Push-to-Talk speech with <10% dead air on a
+    // 0 dB studio mic (RMS ~0.012) is never raised into the silence-rejection threshold.
+    let noise_floor = sorted[p10_idx].min(0.0035);
+    let tau = (3.0 * noise_floor).clamp(0.0015, 0.0105);
+
+    let mut active_count = 0usize;
+    let mut first_active: Option<usize> = None;
+    let mut last_active: usize = 0;
+    for (k, &r) in rms_frames.iter().enumerate() {
+        if r > tau {
+            active_count += 1;
+            if first_active.is_none() {
+                first_active = Some(k);
+            }
+            last_active = k;
+        }
+    }
+    if active_count < MIN_SPEECH_FRAMES {
+        return None;
+    }
+    let start_frame = first_active.unwrap().saturating_sub(LEAD_MARGIN_FRAMES);
+    let end_frame = (last_active + 1 + TRAIL_MARGIN_FRAMES).min(num_frames);
+    let start_idx = start_frame * FRAME_SAMPLES;
+    let end_idx = (end_frame * FRAME_SAMPLES).min(samples_16k.len());
+    Some(samples_16k[start_idx..end_idx].to_vec())
+}
+
+/// 20-line pure-Rust 44-byte RIFF/WAV encoder (16 kHz, mono, 16-bit signed PCM).
+pub fn encode_wav_pcm16_mono(samples_16k: &[f32], sample_rate: u32) -> Vec<u8> {
+    let data_bytes = (samples_16k.len() * 2) as u32;
+    let riff_size = 36u32.saturating_add(data_bytes);
+    let byte_rate = sample_rate * 2;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&riff_size.to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // Mono
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&byte_rate.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes()); // Block align
+    wav.extend_from_slice(&16u16.to_le_bytes()); // Bits per sample
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    for &s in samples_16k {
+        let clamped = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        wav.extend_from_slice(&clamped.to_le_bytes());
+    }
+    wav
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SttProvider {
+    OpenAiCompat,
+    Groq,
+    Gemini,
+}
+
+impl SttProvider {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::OpenAiCompat => "openai_compat",
+            Self::Groq => "groq",
+            Self::Gemini => "gemini",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SttConfig {
+    pub provider: SttProvider,
+    pub endpoint_url: String,
+    pub api_key: String,
+    pub model: String,
+}
+
+impl SttConfig {
+    /// Auto-discover speech-to-text endpoint from standard environment variables:
+    /// 1. `WINGLIDE_STT_URL` (local zero-cloud `whisper-server`/`speaches` or custom OpenAI-compat)
+    /// 2. `GROQ_API_KEY` (`whisper-large-v3-turbo`, ~300ms latency)
+    /// 3. `OPENAI_API_KEY` (`gpt-4o-mini-transcribe`)
+    /// 4. `GEMINI_API_KEY` (`gemini-2.5-flash` inline audio)
+    pub fn from_env() -> Option<Self> {
+        if let Ok(url) = std::env::var("WINGLIDE_STT_URL") {
+            let trimmed = url.trim().trim_end_matches('/').to_string();
+            if !trimmed.is_empty() {
+                let endpoint_url = if trimmed.ends_with("/audio/transcriptions") {
+                    trimmed
+                } else if trimmed.ends_with("/v1") {
+                    format!("{trimmed}/audio/transcriptions")
+                } else {
+                    format!("{trimmed}/v1/audio/transcriptions")
+                };
+                // Never leak `OPENAI_API_KEY` to custom/local `WINGLIDE_STT_URL` endpoints.
+                let api_key = std::env::var("WINGLIDE_STT_API_KEY").unwrap_or_default();
+                let model = std::env::var("WINGLIDE_STT_MODEL")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "whisper-1".into());
+                return Some(Self {
+                    provider: SttProvider::OpenAiCompat,
+                    endpoint_url,
+                    api_key,
+                    model,
+                });
+            }
+        }
+        if let Ok(key) = std::env::var("GROQ_API_KEY") {
+            if !key.trim().is_empty() {
+                let model = std::env::var("WINGLIDE_STT_MODEL")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "whisper-large-v3-turbo".into());
+                return Some(Self {
+                    provider: SttProvider::Groq,
+                    endpoint_url: "https://api.groq.com/openai/v1/audio/transcriptions".into(),
+                    api_key: key.trim().to_string(),
+                    model,
+                });
+            }
+        }
+        if let Ok(key) = std::env::var("OPENAI_API_KEY") {
+            if !key.trim().is_empty() {
+                let base = std::env::var("OPENAI_BASE_URL")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "https://api.openai.com/v1".into());
+                let b = base.trim().trim_end_matches('/');
+                let endpoint_url = if b.ends_with("/audio/transcriptions") {
+                    b.to_string()
+                } else if b.ends_with("/v1") {
+                    format!("{b}/audio/transcriptions")
+                } else {
+                    format!("{b}/v1/audio/transcriptions")
+                };
+                let model = std::env::var("WINGLIDE_STT_MODEL")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "gpt-4o-mini-transcribe".into());
+                return Some(Self {
+                    provider: SttProvider::OpenAiCompat,
+                    endpoint_url,
+                    api_key: key.trim().to_string(),
+                    model,
+                });
+            }
+        }
+        if let Ok(key) = std::env::var("GEMINI_API_KEY") {
+            if !key.trim().is_empty() {
+                let model = std::env::var("WINGLIDE_STT_MODEL")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "gemini-2.5-flash".into());
+                return Some(Self {
+                    provider: SttProvider::Gemini,
+                    endpoint_url: format!(
+                        "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+                    ),
+                    api_key: key.trim().to_string(),
+                    model,
+                });
+            }
+        }
+        None
+    }
+}
+
+fn shared_stt_agent() -> &'static ureq::Agent {
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(15))
+            // Exceeds MAX_UTTERANCE_SECS (120s) + slow local CPU whisper-server latency.
+            .timeout_read(Duration::from_secs(300))
+            .timeout_write(Duration::from_secs(60))
+            .build()
+    })
+}
+
+/// Transcribe a compact 16 kHz mono WAV buffer via the configured BYOK or local HTTP STT endpoint.
+pub fn transcribe_wav_bytes(cfg: &SttConfig, wav_bytes: &[u8]) -> WinglideResult<String> {
+    let agent = shared_stt_agent();
+
+    match cfg.provider {
+        SttProvider::OpenAiCompat | SttProvider::Groq => {
+            let boundary = format!("----WinGlideAudioBoundary{}", crate::types::now_epoch_ms());
+            let mut body = Vec::with_capacity(wav_bytes.len() + 512);
+            body.extend_from_slice(
+                format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{}\r\n",
+                    cfg.model
+                )
+                .as_bytes(),
+            );
+            body.extend_from_slice(
+                format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\njson\r\n"
+                )
+                .as_bytes(),
+            );
+            body.extend_from_slice(
+                format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\nContent-Type: audio/wav\r\n\r\n"
+                )
+                .as_bytes(),
+            );
+            body.extend_from_slice(wav_bytes);
+            body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+            let mut req = agent
+                .post(&cfg.endpoint_url)
+                .set("Content-Type", &format!("multipart/form-data; boundary={boundary}"));
+            if !cfg.api_key.is_empty() {
+                req = req.set("Authorization", &format!("Bearer {}", cfg.api_key));
+            }
+            let resp = req.send_bytes(&body).map_err(|e| {
+                WinglideError::IoError(format!("STT request failed ({}): {e}", cfg.provider.as_str()))
+            })?;
+            let val: Value = resp.into_json().map_err(|e| {
+                WinglideError::SerializationError(format!("parse STT JSON: {e}"))
+            })?;
+            let text = val
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    WinglideError::SerializationError(
+                        "STT response JSON missing string 'text' field".into(),
+                    )
+                })?;
+            Ok(text.trim().to_string())
+        }
+        SttProvider::Gemini => {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(wav_bytes);
+            let payload = serde_json::json!({
+                "contents": [{
+                    "role": "user",
+                    "parts": [
+                        { "text": "Transcribe the user's spoken desktop command verbatim. Output ONLY the plain transcript text with no quotes or explanation." },
+                        { "inlineData": { "mimeType": "audio/wav", "data": b64 } }
+                    ]
+                }],
+                "generationConfig": { "temperature": 0.0 }
+            });
+            let resp = agent
+                .post(&cfg.endpoint_url)
+                .set("x-goog-api-key", &cfg.api_key)
+                .send_json(payload)
+                .map_err(|e| WinglideError::IoError(format!("Gemini STT failed: {e}")))?;
+            let val: Value = resp.into_json().map_err(|e| {
+                WinglideError::SerializationError(format!("parse Gemini STT JSON: {e}"))
+            })?;
+            let text = val
+                .pointer("/candidates/0/content/parts/0/text")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    WinglideError::SerializationError(
+                        "Gemini STT response JSON missing candidates[0].content.parts[0].text"
+                            .into(),
+                    )
+                })?;
+            Ok(text.trim().to_string())
+        }
+    }
+}
+
+/// Live shared-mode WASAPI microphone session.
+///
+/// Opens the microphone strictly on `start()` and guarantees `IAudioClient::Stop()` in `Drop`.
+pub struct MicCaptureHandle {
+    stop: Arc<AtomicBool>,
+    live_rms_bits: Arc<AtomicU32>,
+    live_peak_bits: Arc<AtomicU32>,
+    samples: Arc<Mutex<Vec<f32>>>,
+    sample_rate: Arc<AtomicU32>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    started_at: Instant,
+}
+
+impl MicCaptureHandle {
+    pub fn start() -> WinglideResult<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let live_rms_bits = Arc::new(AtomicU32::new(0));
+        let live_peak_bits = Arc::new(AtomicU32::new(0));
+        let samples = Arc::new(Mutex::new(Vec::<f32>::with_capacity(48_000 * 5)));
+        let sample_rate = Arc::new(AtomicU32::new(48_000));
+
+        #[cfg(windows)]
+        let worker = {
+            let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<Result<u32, String>>(1);
+            let stop_t = Arc::clone(&stop);
+            let rms_t = Arc::clone(&live_rms_bits);
+            let peak_t = Arc::clone(&live_peak_bits);
+            let buf_t = Arc::clone(&samples);
+            let sr_t = Arc::clone(&sample_rate);
+            let h = std::thread::Builder::new()
+                .name("winglide-wasapi-mic".into())
+                .spawn(move || {
+                    win_wasapi::run_capture_loop(stop_t, rms_t, peak_t, buf_t, sr_t, init_tx);
+                })
+                .map_err(|e| WinglideError::PlatformError(format!("spawn WASAPI thread: {e}")))?;
+            match init_rx.recv_timeout(Duration::from_secs(3)) {
+                Ok(Ok(sr)) => {
+                    sample_rate.store(sr, Ordering::Release);
+                    Some(h)
+                }
+                Ok(Err(msg)) => {
+                    stop.store(true, Ordering::Release);
+                    let _ = h.join();
+                    return Err(WinglideError::PlatformError(msg));
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    stop.store(true, Ordering::Release);
+                    let _ = h.join();
+                    return Err(WinglideError::PlatformError(
+                        "WASAPI microphone thread exited unexpectedly".into(),
+                    ));
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    // Do NOT call `h.join()` on timeout — a hung Bluetooth/USB audio driver would
+                    // freeze the orb message thread forever. Signal stop and detach cleanly.
+                    stop.store(true, Ordering::Release);
+                    drop(h);
+                    return Err(WinglideError::Timeout("WASAPI microphone open timed out".into()));
+                }
+            }
+        };
+        #[cfg(not(windows))]
+        {
+            let _ = (stop, live_rms_bits, live_peak_bits, samples, sample_rate);
+            return Err(WinglideError::PlatformError(
+                "WASAPI microphone capture is only supported on Windows".into(),
+            ));
+        }
+
+        #[cfg(windows)]
+        Ok(Self {
+            stop,
+            live_rms_bits,
+            live_peak_bits,
+            samples,
+            sample_rate,
+            worker,
+            started_at: Instant::now(),
+        })
+    }
+
+    pub fn live_rms(&self) -> f32 {
+        f32::from_bits(self.live_rms_bits.load(Ordering::Acquire))
+    }
+
+    pub fn live_peak(&self) -> f32 {
+        f32::from_bits(self.live_peak_bits.load(Ordering::Acquire))
+    }
+
+    pub fn elapsed_secs(&self) -> f32 {
+        self.started_at.elapsed().as_secs_f32()
+    }
+
+    /// Stop the microphone immediately and return `(mono_samples, native_sample_rate)`.
+    pub fn finish(mut self) -> (Vec<f32>, u32) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(h) = self.worker.take() {
+            let _ = h.join();
+        }
+        let sr = self.sample_rate.load(Ordering::Acquire);
+        let pcm = self
+            .samples
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default();
+        (pcm, sr)
+    }
+}
+
+impl Drop for MicCaptureHandle {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(h) = self.worker.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+#[cfg(windows)]
+mod win_wasapi {
+    use super::*;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+    use windows::Win32::Media::Audio::{
+        eCapture, eConsole, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
+        MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
+        AUDCLNT_STREAMFLAGS_EVENTCALLBACK, WAVEFORMATEX,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+        COINIT_MULTITHREADED,
+    };
+    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+
+    const WAVE_FORMAT_PCM: u16 = 1;
+    const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
+    const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
+    // KSDATAFORMAT_SUBTYPE_IEEE_FLOAT = {00000003-0000-0010-8000-00aa00389b71}
+    const SUBTYPE_IEEE_FLOAT: [u8; 16] = [
+        0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b,
+        0x71,
+    ];
+
+    struct ComMtaGuard;
+    impl Drop for ComMtaGuard {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() };
+        }
+    }
+
+    struct HandleGuard(HANDLE);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+
+    struct AudioStopGuard {
+        client: IAudioClient,
+    }
+    impl Drop for AudioStopGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = self.client.Stop();
+            }
+        }
+    }
+
+    pub fn run_capture_loop(
+        stop: Arc<AtomicBool>,
+        live_rms: Arc<AtomicU32>,
+        live_peak: Arc<AtomicU32>,
+        samples: Arc<Mutex<Vec<f32>>>,
+        sample_rate_out: Arc<AtomicU32>,
+        init_tx: std::sync::mpsc::SyncSender<Result<u32, String>>,
+    ) {
+        unsafe {
+            if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
+                let _ = init_tx.send(Err("WASAPI CoInitializeEx failed".into()));
+                return;
+            }
+            let _com = ComMtaGuard;
+
+            let enumerator: IMMDeviceEnumerator =
+                match CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) {
+                    Ok(e) => e,
+                    Err(e) => {
+                        let _ = init_tx.send(Err(format!("MMDeviceEnumerator: {e}")));
+                        return;
+                    }
+                };
+            let device = match enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) {
+                Ok(d) => d,
+                Err(e) => {
+                    let _ = init_tx.send(Err(format!("No default microphone found: {e}")));
+                    return;
+                }
+            };
+            let client: IAudioClient = match device.Activate(CLSCTX_ALL, None) {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = init_tx.send(Err(format!("IAudioClient Activate: {e}")));
+                    return;
+                }
+            };
+            let fmt_ptr = match client.GetMixFormat() {
+                Ok(p) => p,
+                Err(e) => {
+                    let _ = init_tx.send(Err(format!("GetMixFormat: {e}")));
+                    return;
+                }
+            };
+
+            let fmt: WAVEFORMATEX = *fmt_ptr;
+            let channels = fmt.nChannels.max(1) as usize;
+            let sr = fmt.nSamplesPerSec.max(8_000);
+            let bits = fmt.wBitsPerSample;
+            let bytes_per_sample = (bits as usize) / 8;
+            let frame_bytes = fmt.nBlockAlign as usize;
+            let is_float = if fmt.wFormatTag == WAVE_FORMAT_IEEE_FLOAT {
+                true
+            } else if fmt.wFormatTag == WAVE_FORMAT_EXTENSIBLE && fmt.cbSize >= 22 {
+                // In WAVEFORMATEXTENSIBLE, SubFormat GUID starts at byte offset 24 (18 + 6).
+                let raw = std::slice::from_raw_parts(fmt_ptr as *const u8, 40);
+                raw[24..40] == SUBTYPE_IEEE_FLOAT
+            } else {
+                fmt.wFormatTag != WAVE_FORMAT_PCM && bits == 32
+            };
+            let sample_supported =
+                (is_float && bits == 32) || (!is_float && matches!(bits, 16 | 24 | 32));
+            let format_valid =
+                sample_supported && frame_bytes >= channels.saturating_mul(bytes_per_sample);
+            if !format_valid {
+                CoTaskMemFree(Some(fmt_ptr as *const _));
+                let _ = init_tx.send(Err(format!(
+                    "Unsupported WASAPI mix format (channels={channels}, bits={bits}, block_align={frame_bytes})"
+                )));
+                return;
+            }
+
+            let ev = match CreateEventW(None, false, false, None) {
+                Ok(h) => h,
+                Err(e) => {
+                    CoTaskMemFree(Some(fmt_ptr as *const _));
+                    let _ = init_tx.send(Err(format!("CreateEventW: {e}")));
+                    return;
+                }
+            };
+            // Declare HandleGuard BEFORE AudioStopGuard so Rust drops AudioStopGuard (`Stop()`)
+            // and `capture` BEFORE closing `ev`.
+            let _ev_guard = HandleGuard(ev);
+
+            let init_res = client.Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                1_000_000, // 100ms buffer
+                0,
+                fmt_ptr,
+                None,
+            );
+            CoTaskMemFree(Some(fmt_ptr as *const _));
+            if let Err(e) = init_res {
+                let _ = init_tx.send(Err(format!("IAudioClient::Initialize: {e}")));
+                return;
+            }
+            if let Err(e) = client.SetEventHandle(ev) {
+                let _ = init_tx.send(Err(format!("SetEventHandle: {e}")));
+                return;
+            }
+            let capture: IAudioCaptureClient = match client.GetService() {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = init_tx.send(Err(format!("GetService(IAudioCaptureClient): {e}")));
+                    return;
+                }
+            };
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
+            if let Err(e) = client.Start() {
+                let _ = init_tx.send(Err(format!("IAudioClient::Start: {e}")));
+                return;
+            }
+            let _stop_guard = AudioStopGuard { client };
+            sample_rate_out.store(sr, Ordering::Release);
+            let _ = init_tx.send(Ok(sr));
+
+            let max_samples = (sr as usize) * MAX_UTTERANCE_SECS;
+            while !stop.load(Ordering::Acquire) {
+                let w = WaitForSingleObject(ev, 40);
+                if w != WAIT_OBJECT_0 {
+                    live_rms.store(0.0f32.to_bits(), Ordering::Release);
+                    live_peak.store(0.0f32.to_bits(), Ordering::Release);
+                    continue;
+                }
+                while !stop.load(Ordering::Acquire) {
+                    let Ok(pkt_frames) = capture.GetNextPacketSize() else {
+                        live_rms.store(0.0f32.to_bits(), Ordering::Release);
+                        live_peak.store(0.0f32.to_bits(), Ordering::Release);
+                        break;
+                    };
+                    if pkt_frames == 0 {
+                        break;
+                    }
+                    let mut data_ptr = std::ptr::null_mut();
+                    let mut num_frames = 0u32;
+                    let mut flags = 0u32;
+                    if capture
+                        .GetBuffer(&mut data_ptr, &mut num_frames, &mut flags, None, None)
+                        .is_err()
+                    {
+                        live_rms.store(0.0f32.to_bits(), Ordering::Release);
+                        live_peak.store(0.0f32.to_bits(), Ordering::Release);
+                        break;
+                    }
+                    let nf = num_frames as usize;
+                    if nf == 0 {
+                        let _ = capture.ReleaseBuffer(0);
+                        break;
+                    }
+                    let silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0;
+                    let mut chunk = Vec::with_capacity(nf);
+                    let mut sq_sum = 0.0f32;
+                    let mut peak = 0.0f32;
+
+                    if silent || data_ptr.is_null() {
+                        chunk.resize(nf, 0.0);
+                    } else {
+                        // Byte-level unaligned decoding via `from_le_bytes` + `nBlockAlign` stride
+                        // avoids Rust pointer-alignment UB across arbitrary WASAPI driver buffers.
+                        let bytes = std::slice::from_raw_parts(data_ptr, nf * frame_bytes);
+                        for frame in bytes.chunks_exact(frame_bytes) {
+                            let mut sum = 0.0f32;
+                            if is_float && bits == 32 {
+                                for ch in 0..channels {
+                                    let o = ch * 4;
+                                    sum += f32::from_le_bytes([
+                                        frame[o],
+                                        frame[o + 1],
+                                        frame[o + 2],
+                                        frame[o + 3],
+                                    ]);
+                                }
+                            } else if bits == 16 {
+                                for ch in 0..channels {
+                                    let o = ch * 2;
+                                    let v = i16::from_le_bytes([frame[o], frame[o + 1]]);
+                                    sum += v as f32 / 32768.0;
+                                }
+                            } else if bits == 32 {
+                                for ch in 0..channels {
+                                    let o = ch * 4;
+                                    let v = i32::from_le_bytes([
+                                        frame[o],
+                                        frame[o + 1],
+                                        frame[o + 2],
+                                        frame[o + 3],
+                                    ]);
+                                    sum += v as f32 / 2_147_483_648.0;
+                                }
+                            } else if bits == 24 {
+                                for ch in 0..channels {
+                                    let o = ch * 3;
+                                    let raw = ((frame[o] as i32) << 8)
+                                        | ((frame[o + 1] as i32) << 16)
+                                        | ((frame[o + 2] as i32) << 24);
+                                    sum += (raw >> 8) as f32 / 8_388_608.0;
+                                }
+                            }
+                            let mono = sum / (channels as f32);
+                            sq_sum += mono * mono;
+                            peak = peak.max(mono.abs());
+                            chunk.push(mono);
+                        }
+                    }
+
+                    let _ = capture.ReleaseBuffer(num_frames);
+                    let rms = (sq_sum / nf as f32).sqrt();
+                    live_rms.store(rms.to_bits(), Ordering::Release);
+                    live_peak.store(peak.to_bits(), Ordering::Release);
+                    if let Ok(mut g) = samples.lock() {
+                        if g.len() < max_samples {
+                            let take = (max_samples - g.len()).min(chunk.len());
+                            g.extend_from_slice(&chunk[..take]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loudness_tracker_is_gain_invariant_for_0db_studio_mics() {
+        let mut quiet_mic = LoudnessTracker::new();
+        let mut hot_mic = LoudnessTracker::new();
+        for _ in 0..30 {
+            quiet_mic.update(0.0008, 0.016);
+            hot_mic.update(0.008, 0.016);
+        }
+        let l_quiet = quiet_mic.update(0.012, 0.016);
+        let l_hot = hot_mic.update(0.12, 0.016);
+        assert!(l_quiet > 0.35, "0dB mic speech must lift orb: {l_quiet}");
+        assert!(
+            (l_quiet - l_hot).abs() < 0.08,
+            "gain scaling should remain comparable: {l_quiet} vs {l_hot}"
+        );
+    }
+
+    #[test]
+    fn p10_trim_rejects_silence_and_keeps_speech_with_margins() {
+        let silence = vec![0.0002f32; 16_000 * 2];
+        assert!(trim_silence_p10(&silence).is_none());
+
+        // 2s leading silence + 0.6s speech + 2s trailing silence
+        let mut pcm = vec![0.0003f32; 16_000 * 2];
+        for i in 0..(16_000 * 6 / 10) {
+            pcm.push(0.15 * ((i as f32) * 0.1).sin());
+        }
+        pcm.extend(std::iter::repeat_n(0.0003f32, 16_000 * 2));
+        let trimmed = trim_silence_p10(&pcm).expect("speech must survive trim");
+        assert!(trimmed.len() < pcm.len() / 2, "must trim bulk silence");
+        // Tight Push-to-Talk speech on a 0 dB studio mic (RMS ~0.012, <10% silence) must survive!
+        let mut tight_ptt = vec![0.0002f32; 800]; // 50ms lead
+        for i in 0..16_000 {
+            tight_ptt.push(0.017 * ((i as f32) * 0.13).sin()); // RMS ~0.012
+        }
+        tight_ptt.extend(std::iter::repeat_n(0.0002f32, 800)); // 50ms trail
+        let kept = trim_silence_p10(&tight_ptt).expect("tight 0dB PTT speech must not be dropped");
+        assert!(kept.len() >= 14_000);
+    }
+
+    #[test]
+    fn resample_48k_and_wav_encoder_produce_valid_riff() {
+        let src = vec![0.25f32; 48_000];
+        let mono16 = resample_to_16k_mono(&src, 48_000);
+        assert_eq!(mono16.len(), 16_000);
+        let wav = encode_wav_pcm16_mono(&mono16, TARGET_STT_SAMPLE_RATE);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(wav.len(), 44 + 16_000 * 2);
+    }
+
+    #[test]
+    fn signal_watch_alerts_on_3s_dead_mic_and_clears_on_voice() {
+        let mut w = SignalWatch::new();
+        for _ in 0..180 {
+            w.observe(0.0, 0.016);
+        }
+        assert!(w.observe(0.0, 0.2));
+        assert!(!w.observe(0.02, 0.016));
+        assert!(!w.observe(0.0, 4.0));
+    }
+
+    #[test]
+    fn dual_mode_trigger_splits_hold_and_tap_cleanly() {
+        let mut trig = DualModeTrigger::new();
+        assert_eq!(trig.on_hotkey_press(1000), TriggerAction::StartListening);
+        // Short tap (<300ms) -> hands-free lock
+        assert_eq!(trig.on_hotkey_release(1150), TriggerAction::EnterHandsFree);
+        assert_eq!(trig.state(), TriggerState::HandsFreeLocked);
+        // Second press commits
+        assert_eq!(trig.on_hotkey_press(3000), TriggerAction::CommitAndStop);
+        assert_eq!(trig.state(), TriggerState::Idle);
+
+        // Long hold (>=300ms) -> push-to-talk commits on release
+        assert_eq!(trig.on_hotkey_press(5000), TriggerAction::StartListening);
+        assert_eq!(trig.on_hotkey_release(5450), TriggerAction::CommitAndStop);
+        assert_eq!(trig.state(), TriggerState::Idle);
+    }
+}

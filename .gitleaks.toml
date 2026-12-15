@@ -1,0 +1,9 @@
+title = "WinGlide Secret Hygiene"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "windows-local-user-path"
+description = "Block hardcoded local Windows user profile paths"
+regex = '''(?i)[A-Z]:\\Users\\[A-Za-z0-9._-]+\\'''

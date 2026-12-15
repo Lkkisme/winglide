@@ -1,0 +1,142 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Expose Visual Studio LLVM/Clang for native ARM64 builds
+        if: matrix.arch == 'arm64'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vswhere) {
+            $inst = & $vswhere -latest -property installationPath
+            foreach ($sub in @("VC\Tools\Llvm\ARM64\bin", "VC\Tools\Llvm\x64\bin")) {
+              $cand = Join-Path $inst $sub
+              if (Test-Path (Join-Path $cand "clang.exe")) {
+                $cand | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+                Write-Host "Added Clang to PATH: $cand"
+                break
+              }
+            }
+          }
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Source hygiene check
+        shell: pwsh
+        run: ./scripts/check_release.ps1
+
+      - name: Run full test suite
+        shell: pwsh
+        run: cargo test --locked
+
+      - name: Build release binary (host-path remapped)
+        shell: pwsh
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          $env:RUSTFLAGS = "--remap-path-prefix=$cargoHome=/cargo --remap-path-prefix=$($env:USERPROFILE)=/user"
+          cargo build --release --locked --target ${{ matrix.target }}
+          $bin = "target/${{ matrix.target }}/release/winglide.exe"
+          ./scripts/check_release.ps1 -BinaryPath $bin
+          $mb = [math]::Round((Get-Item $bin).Length / 1MB, 2)
+          Write-Host "${{ matrix.arch }} release binary size: $mb MB"
+          if ($mb -gt 8.0) { throw "Binary exceeded 8 MB budget ($mb MB)" }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item $bin "dist/winglide-win32-${{ matrix.arch }}.exe"
+
+      - name: Upload built binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: winglide-win32-${{ matrix.arch }}
+          path: dist/winglide-win32-${{ matrix.arch }}.exe
+
+  publish:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download built binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Package zip archives, Claude Desktop .mcpb bundle & SHA256SUMS
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist/winglide-win32-x64.exe","LICENSE-MIT","LICENSE-APACHE","README.md" -DestinationPath "dist/winglide-win32-x64.zip" -Force
+          Compress-Archive -Path "dist/winglide-win32-arm64.exe","LICENSE-MIT","LICENSE-APACHE","README.md" -DestinationPath "dist/winglide-win32-arm64.zip" -Force
+
+          # Build Claude Desktop binary .mcpb extension (x64)
+          $mcpbStage = "dist/mcpb_stage"
+          New-Item -ItemType Directory -Force -Path "$mcpbStage/server" | Out-Null
+          Copy-Item "mcpb/manifest.json" "$mcpbStage/manifest.json"
+          Copy-Item "dist/winglide-win32-x64.exe" "$mcpbStage/server/winglide.exe"
+          Copy-Item "LICENSE-MIT" "$mcpbStage/LICENSE-MIT"
+          Copy-Item "README.md" "$mcpbStage/README.md"
+          Compress-Archive -Path "$mcpbStage/*" -DestinationPath "dist/winglide-win32-x64.mcpb.zip" -Force
+          Move-Item -Force "dist/winglide-win32-x64.mcpb.zip" "dist/winglide-win32-x64.mcpb"
+          Remove-Item -Recurse -Force $mcpbStage
+
+          Get-ChildItem dist -File | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
+            "$h  $($_.Name)"
+          } | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding ASCII
+
+      - name: Attest Build Provenance (Sigstore)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/winglide-win32-x64.exe
+            dist/winglide-win32-arm64.exe
+            dist/winglide-win32-x64.mcpb
+            dist/winglide-win32-x64.zip
+            dist/winglide-win32-arm64.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/winglide-win32-x64.exe
+            dist/winglide-win32-arm64.exe
+            dist/winglide-win32-x64.mcpb
+            dist/winglide-win32-x64.zip
+            dist/winglide-win32-arm64.zip
+            dist/SHA256SUMS.txt

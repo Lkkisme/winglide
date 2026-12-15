@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Source hygiene check
+        shell: pwsh
+        run: ./scripts/check_release.ps1
+
+      - name: Run unit & integration tests
+        shell: pwsh
+        run: cargo test --locked
+
+      - name: Release build & binary path check
+        shell: pwsh
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+          $env:RUSTFLAGS = "--remap-path-prefix=$cargoHome=/cargo --remap-path-prefix=$($env:USERPROFILE)=/user"
+          cargo build --release --locked
+          ./scripts/check_release.ps1 -BinaryPath "target/release/winglide.exe"
+          $mb = [math]::Round((Get-Item "target/release/winglide.exe").Length / 1MB, 2)
+          Write-Host "Release binary size: $mb MB"
+          if ($mb -gt 8.0) { throw "Release binary exceeded 8 MB budget ($mb MB)" }
+          .\target\release\winglide.exe demo --dry-run
