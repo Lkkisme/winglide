@@ -74,7 +74,7 @@ pub struct GlassPalette {
 
 impl GlassPalette {
     /// Luminous Pearl White Liquid Frosted Glass — crisp alabaster glass lit softly from above,
-    /// subtle 1px specular top rim, deep charcoal ink, and luminous optical-blue liquid orb.
+    /// subtle 1px specular top rim, deep charcoal ink, and an opalescent pearl orb.
     pub fn pearl_light() -> Self {
         Self {
             is_light: true,
@@ -85,10 +85,10 @@ impl GlassPalette {
             rim_hairline: Rgba8(15, 23, 42, 28),
             text_primary: Rgba8(17, 24, 39, 255),
             text_secondary: Rgba8(100, 116, 139, 255),
-            orb_core: Rgba8(147, 213, 255, 255),
-            orb_mid: Rgba8(37, 128, 255, 248),
-            orb_outer: Rgba8(29, 78, 216, 225),
-            wave_bar: Rgba8(37, 99, 235, 220),
+            orb_core: Rgba8(255, 254, 251, 244),
+            orb_mid: Rgba8(228, 236, 249, 182),
+            orb_outer: Rgba8(178, 193, 221, 162),
+            wave_bar: Rgba8(102, 126, 193, 230),
             badge_bg: Rgba8(15, 23, 42, 16),
             badge_text: Rgba8(71, 85, 105, 240),
         }
@@ -106,10 +106,10 @@ impl GlassPalette {
             rim_hairline: Rgba8(255, 255, 255, 24),
             text_primary: Rgba8(248, 250, 252, 255),
             text_secondary: Rgba8(156, 163, 175, 255),
-            orb_core: Rgba8(186, 230, 253, 255),
-            orb_mid: Rgba8(59, 130, 246, 248),
-            orb_outer: Rgba8(37, 99, 235, 225),
-            wave_bar: Rgba8(147, 197, 253, 230),
+            orb_core: Rgba8(247, 250, 255, 238),
+            orb_mid: Rgba8(204, 218, 241, 178),
+            orb_outer: Rgba8(151, 166, 199, 146),
+            wave_bar: Rgba8(175, 196, 241, 235),
             badge_bg: Rgba8(255, 255, 255, 22),
             badge_text: Rgba8(203, 213, 225, 240),
         }
@@ -290,6 +290,108 @@ pub fn waveform_bar_heights(loudness: f32, t: f32) -> [f32; 5] {
     out
 }
 
+#[derive(Clone, Copy)]
+struct PearlLobe {
+    x: f32,
+    y: f32,
+    radius: f32,
+    color: Rgba8,
+}
+
+fn pearl_lobes(pal: GlassPalette, t: f32) -> [PearlLobe; 4] {
+    let phase = t * 0.24;
+    let colors = if pal.is_light {
+        [
+            Rgba8(137, 217, 235, 104),
+            Rgba8(173, 164, 238, 104),
+            Rgba8(243, 174, 201, 86),
+            Rgba8(250, 211, 165, 80),
+        ]
+    } else {
+        [
+            Rgba8(151, 223, 239, 104),
+            Rgba8(180, 176, 245, 108),
+            Rgba8(234, 184, 215, 82),
+            Rgba8(242, 214, 188, 72),
+        ]
+    };
+    std::array::from_fn(|i| {
+        let angle = phase + i as f32 * TAU * 0.25 - 2.55;
+        let distance = [0.61, 0.65, 0.59, 0.63][i];
+        PearlLobe {
+            x: distance * angle.cos(),
+            y: distance * angle.sin(),
+            radius: [0.94, 0.96, 0.90, 0.92][i],
+            color: colors[i],
+        }
+    })
+}
+
+fn pearl_wave_colors(pal: GlassPalette) -> [Rgba8; 5] {
+    if pal.is_light {
+        [
+            Rgba8(76, 143, 177, 232),
+            Rgba8(87, 135, 190, 232),
+            pal.wave_bar,
+            Rgba8(137, 113, 182, 232),
+            Rgba8(167, 101, 154, 232),
+        ]
+    } else {
+        [
+            Rgba8(151, 211, 228, 235),
+            Rgba8(161, 202, 238, 235),
+            pal.wave_bar,
+            Rgba8(201, 184, 239, 235),
+            Rgba8(231, 179, 211, 235),
+        ]
+    }
+}
+
+fn transparent(c: Rgba8) -> Rgba8 {
+    Rgba8(c.0, c.1, c.2, 0)
+}
+
+fn pearl_rim_stops(pal: GlassPalette) -> [(f32, Rgba8); 6] {
+    let alpha = if pal.is_light { 72 } else { 52 };
+    let sky = Rgba8(144, 213, 231, alpha);
+    let champagne = Rgba8(242, 213, 174, alpha);
+    [
+        (0.0, transparent(sky)),
+        (0.16, sky),
+        (0.39, Rgba8(179, 182, 238, alpha)),
+        (0.64, Rgba8(235, 177, 207, alpha)),
+        (0.85, champagne),
+        (1.0, transparent(champagne)),
+    ]
+}
+
+fn pearl_layout(width: f32, height: f32) -> (f32, f32, f32) {
+    let progress = ((width - 50.0) / (196.0 - 50.0)).clamp(0.0, 1.0);
+    let blend = progress * progress * (3.0 - 2.0 * progress);
+    let center = width * 0.5;
+    let left = height * 0.52;
+    let radius = 5.5 + (height * 0.28 - 5.5) * blend;
+    (center + (left - center) * blend, height * 0.5, radius)
+}
+
+fn pearl_crescent(ox: f32, oy: f32, radius: f32) -> Vec<(f32, f32)> {
+    let mut points = Vec::with_capacity(34);
+    for i in 0..=16 {
+        let u = i as f32 / 16.0;
+        let angle = 3.36 + 1.27 * u;
+        let r = radius * 0.83;
+        points.push((ox + r * angle.cos(), oy + r * angle.sin()));
+    }
+    for i in (0..=16).rev() {
+        let u = i as f32 / 16.0;
+        let angle = 3.36 + 1.27 * u;
+        let thickness = 0.135 * (std::f32::consts::PI * u).sin();
+        let r = radius * (0.83 - thickness);
+        points.push((ox + r * angle.cos(), oy + r * angle.sin()));
+    }
+    points
+}
+
 /// Configuration for `winglide orb` (floating White Liquid Glass Voice + Steer Capsule).
 #[derive(Debug, Clone)]
 pub struct GlassOrbConfig {
@@ -349,6 +451,7 @@ pub fn render_capsule_preview_sheet_png(out_path: &Path) -> WinglideResult<()> {
         Color, FillRule, GradientStop, LineCap, LinearGradient, Paint, PathBuilder, Pixmap, Point,
         RadialGradient, SpreadMode, Stroke, Transform,
     };
+    let sk_color = |c: Rgba8| Color::from_rgba8(c.0, c.1, c.2, c.3);
 
     let w = 1120u32;
     let h = 640u32;
@@ -550,85 +653,90 @@ pub fn render_capsule_preview_sheet_png(out_path: &Path) -> WinglideResult<()> {
             pm.stroke_path(&inner, &rpaint, &Stroke { width: 1.25, ..Default::default() }, Transform::identity(), None);
         }
 
-        // Liquid Optical-Blue Glass Jewel Orb
-        let orb_r = if show_dot_only { 6.2 } else { ch * 0.30 };
-        let ox = if show_dot_only { x + cw * 0.5 } else { x + ch * 0.54 };
-        let oy = y + ch * 0.5;
-        // Soft luminous aura behind orb
-        if let Some(aura) = PathBuilder::from_circle(ox, oy, orb_r * 1.65) {
-            let mut ap = Paint { anti_alias: true, ..Default::default() };
-            ap.shader = RadialGradient::new(
-                Point::from_xy(ox, oy),
-                Point::from_xy(ox, oy),
-                orb_r * 1.65,
-                vec![
-                    GradientStop::new(0.0, Color::from_rgba8(59, 130, 246, 76)),
-                    GradientStop::new(0.55, Color::from_rgba8(96, 165, 250, 28)),
-                    GradientStop::new(1.0, Color::from_rgba8(59, 130, 246, 0)),
-                ],
-                SpreadMode::Pad,
-                Transform::identity(),
-            )
-            .unwrap();
-            pm.fill_path(&aura, &ap, FillRule::Winding, Transform::identity(), None);
+        if !show_dot_only {
+            let left = x + r;
+            let right = x + cw - r;
+            let top = y + 1.0;
+            let mut pb = PathBuilder::new();
+            pb.move_to(left, top);
+            pb.line_to(right, top);
+            if let Some(path) = pb.finish() {
+                let mut film = Paint { anti_alias: true, ..Default::default() };
+                film.shader = LinearGradient::new(
+                    Point::from_xy(left, top),
+                    Point::from_xy(right, top),
+                    pearl_rim_stops(pal).into_iter()
+                        .map(|(pos, c)| GradientStop::new(pos, sk_color(c))).collect(),
+                    SpreadMode::Pad,
+                    Transform::identity(),
+                ).expect("valid capsule rim gradient");
+                pm.stroke_path(
+                    &path, &film,
+                    &Stroke { width: 0.85, line_cap: LineCap::Round, ..Default::default() },
+                    Transform::identity(), None,
+                );
+            }
         }
+
+        let (local_x, local_y, orb_r) = pearl_layout(cw, ch);
+        let ox = x + local_x;
+        let oy = y + local_y;
         let pts = liquid_orb_contour(ox, oy, orb_r, orb_l, orb_t, 44);
         if let Some(orb_path) = closed_smooth_path(&pts) {
             let mut op = Paint { anti_alias: true, ..Default::default() };
             op.shader = RadialGradient::new(
-                Point::from_xy(ox - orb_r * 0.28, oy - orb_r * 0.32),
+                Point::from_xy(ox - orb_r * 0.12, oy - orb_r * 0.16),
                 Point::from_xy(ox, oy),
-                orb_r * 1.38,
+                orb_r * 1.16,
                 vec![
-                    GradientStop::new(0.0, Color::from_rgba8(pal.orb_core.0, pal.orb_core.1, pal.orb_core.2, 255)),
-                    GradientStop::new(0.48, Color::from_rgba8(pal.orb_mid.0, pal.orb_mid.1, pal.orb_mid.2, 248)),
-                    GradientStop::new(1.0, Color::from_rgba8(pal.orb_outer.0, pal.orb_outer.1, pal.orb_outer.2, 236)),
+                    GradientStop::new(0.0, sk_color(pal.orb_core)),
+                    GradientStop::new(0.56, sk_color(pal.orb_mid)),
+                    GradientStop::new(1.0, sk_color(pal.orb_outer)),
                 ],
                 SpreadMode::Pad,
                 Transform::identity(),
             )
-            .unwrap();
+            .expect("valid pearl base gradient");
             pm.fill_path(&orb_path, &op, FillRule::Winding, Transform::identity(), None);
-        }
-        // Soft radial top-left optical specular sheen (never a flat hard sticker circle)
-        if let Some(spec) = PathBuilder::from_circle(ox - orb_r * 0.26, oy - orb_r * 0.28, orb_r * 0.56) {
-            let mut sp = Paint { anti_alias: true, ..Default::default() };
-            sp.shader = RadialGradient::new(
-                Point::from_xy(ox - orb_r * 0.28, oy - orb_r * 0.30),
-                Point::from_xy(ox - orb_r * 0.26, oy - orb_r * 0.28),
-                orb_r * 0.56,
-                vec![
-                    GradientStop::new(0.0, Color::from_rgba8(255, 255, 255, 220)),
-                    GradientStop::new(0.45, Color::from_rgba8(224, 242, 254, 110)),
-                    GradientStop::new(1.0, Color::from_rgba8(255, 255, 255, 0)),
-                ],
-                SpreadMode::Pad,
-                Transform::identity(),
-            )
-            .unwrap();
-            pm.fill_path(&spec, &sp, FillRule::Winding, Transform::identity(), None);
-        }
-        // Bottom-right internal caustic bounce glow (real spherical lens refraction)
-        if let Some(caustic) = PathBuilder::from_circle(ox + orb_r * 0.26, oy + orb_r * 0.30, orb_r * 0.48) {
-            let mut cp = Paint { anti_alias: true, ..Default::default() };
-            cp.shader = RadialGradient::new(
-                Point::from_xy(ox + orb_r * 0.26, oy + orb_r * 0.30),
-                Point::from_xy(ox + orb_r * 0.26, oy + orb_r * 0.30),
-                orb_r * 0.48,
-                vec![
-                    GradientStop::new(0.0, Color::from_rgba8(186, 230, 253, 128)),
-                    GradientStop::new(1.0, Color::from_rgba8(186, 230, 253, 0)),
-                ],
-                SpreadMode::Pad,
-                Transform::identity(),
-            )
-            .unwrap();
-            pm.fill_path(&caustic, &cp, FillRule::Winding, Transform::identity(), None);
+
+            let mut fill_glow = |dx: f32, dy: f32, scale: f32, color: Rgba8| {
+                let center = Point::from_xy(ox + orb_r * dx, oy + orb_r * dy);
+                let mut paint = Paint { anti_alias: true, ..Default::default() };
+                paint.shader = RadialGradient::new(
+                    center, center, orb_r * scale,
+                    vec![
+                        GradientStop::new(0.0, sk_color(color)),
+                        GradientStop::new(0.55, sk_color(Rgba8(color.0, color.1, color.2, color.3 / 2))),
+                        GradientStop::new(1.0, sk_color(transparent(color))),
+                    ],
+                    SpreadMode::Pad,
+                    Transform::identity(),
+                ).expect("valid pearl optical gradient");
+                pm.fill_path(&orb_path, &paint, FillRule::Winding, Transform::identity(), None);
+            };
+            for lobe in pearl_lobes(pal, orb_t) {
+                fill_glow(lobe.x, lobe.y, lobe.radius, lobe.color);
+            }
+            fill_glow(-0.08, -0.12, 0.62, Rgba8(255, 254, 250, 136));
+            fill_glow(0.45, 0.49, 0.43, Rgba8(255, 224, 211, 108));
+
+            let mut rim = Paint { anti_alias: true, ..Default::default() };
+            rim.set_color(sk_color(Rgba8(255, 255, 255, 174)));
+            pm.stroke_path(
+                &orb_path, &rim, &Stroke { width: 0.8, ..Default::default() },
+                Transform::identity(), None,
+            );
+            if let Some(crescent) = closed_smooth_path(&pearl_crescent(ox, oy, orb_r)) {
+                let mut spec = Paint { anti_alias: true, ..Default::default() };
+                spec.set_color(sk_color(Rgba8(255, 255, 255, 226)));
+                pm.fill_path(&crescent, &spec, FillRule::Winding, Transform::identity(), None);
+            }
         }
 
         // Delicate 5-bar waveform & crisp typography inside Listening / Gliding pills
         if show_bars {
             let bars = waveform_bar_heights(orb_l, orb_t);
+            let wave_colors = pearl_wave_colors(pal);
             let bx0 = ox + orb_r + 18.0;
             let max_bh = ch * 0.44;
             for (i, &bh_norm) in bars.iter().enumerate() {
@@ -639,12 +747,7 @@ pub fn render_capsule_preview_sheet_png(out_path: &Path) -> WinglideResult<()> {
                 pb.line_to(bx, oy + bh * 0.5);
                 if let Some(p) = pb.finish() {
                     let mut bp = Paint { anti_alias: true, ..Default::default() };
-                    bp.set_color(Color::from_rgba8(
-                        pal.wave_bar.0,
-                        pal.wave_bar.1,
-                        pal.wave_bar.2,
-                        pal.wave_bar.3,
-                    ));
+                    bp.set_color(sk_color(wave_colors[i]));
                     pm.stroke_path(
                         &p,
                         &bp,
@@ -988,7 +1091,7 @@ mod win_capsule {
     use windows::Win32::Graphics::Direct2D::{
         D2D1CreateFactory, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1, ID2D1PathGeometry,
         ID2D1RenderTarget, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_CAP_STYLE_ROUND,
-        D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
+        D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_EXTEND_MODE_CLAMP,
         D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
         D2D1_LINE_JOIN_ROUND, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
         D2D1_STROKE_STYLE_PROPERTIES1,
@@ -1209,7 +1312,10 @@ mod win_capsule {
     }
 
     impl GlassVisualTree {
-        unsafe fn new(dev: &CompDevice, hwnd: HWND, pal: GlassPalette, surf_w: u32, surf_h: u32) -> WinglideResult<Self> {
+        unsafe fn new(
+            dev: &CompDevice, hwnd: HWND, pal: GlassPalette,
+            surf_w: u32, surf_h: u32, center_x_in_window: f32,
+        ) -> WinglideResult<Self> {
             let c = &dev.compositor;
             let desktop_interop: ICompositorDesktopInterop = c
                 .cast()
@@ -1223,6 +1329,10 @@ mod win_capsule {
             let _ = target.SetRoot(&root);
 
             let island = c.CreateContainerVisual().map_err(|e| WinglideError::PlatformError(e.to_string()))?;
+            island.SetAnchorPoint(Vector2 { X: 0.5, Y: 0.0 })
+                .map_err(|e| WinglideError::PlatformError(e.to_string()))?;
+            island.SetOffset(Vector3 { X: center_x_in_window, Y: 0.0, Z: 0.0 })
+                .map_err(|e| WinglideError::PlatformError(e.to_string()))?;
             let geo = c
                 .CreateRoundedRectangleGeometry()
                 .map_err(|e| WinglideError::PlatformError(e.to_string()))?;
@@ -1304,13 +1414,15 @@ mod win_capsule {
             }
         }
 
-        unsafe fn update_geometry(&self, win_w: f32, cw: f32, ch: f32, radius: f32) {
-            let ox = ((win_w - cw) * 0.5).max(0.0);
-            let _ = self.island.SetOffset(Vector3 { X: ox, Y: 0.0, Z: 0.0 });
-            let _ = self.island.SetSize(Vector2 { X: cw, Y: ch });
-            let _ = self.geo.SetSize(Vector2 { X: cw, Y: ch });
-            let _ = self.geo.SetCornerRadius(Vector2 { X: radius, Y: radius });
-            let _ = self.content.SetSize(Vector2 { X: cw, Y: ch });
+        unsafe fn update_geometry(&self, cw: f32, ch: f32, radius: f32) -> windows::core::Result<()> {
+            if ![cw, ch, radius].into_iter().all(|v| v.is_finite() && v > 0.0) {
+                return Err(windows::Win32::Foundation::E_INVALIDARG.into());
+            }
+            let size = Vector2 { X: cw, Y: ch };
+            self.island.SetSize(size)?;
+            self.geo.SetSize(size)?;
+            self.geo.SetCornerRadius(Vector2 { X: radius, Y: radius })?;
+            self.content.SetSize(size)
         }
 
         unsafe fn paint(
@@ -1323,6 +1435,9 @@ mod win_capsule {
             state: &CapsuleVisualState,
             t: f32,
         ) -> bool {
+            if ![cw_dip, ch_dip, dpi_scale].into_iter().all(|v| v.is_finite() && v > 0.0) || !t.is_finite() {
+                return false;
+            }
             let Ok(interop) = self.surface.cast::<ICompositionDrawingSurfaceInterop>() else {
                 return false;
             };
@@ -1373,9 +1488,8 @@ mod win_capsule {
                     },
                 },
             ];
-            let rt_grad = ctx.cast::<ID2D1RenderTarget>().ok();
-            if let Some(sc) = rt_grad
-                .as_ref()
+            let rt_grad = ctx.cast::<ID2D1RenderTarget>();
+            if let Some(sc) = rt_grad.as_ref().ok()
                 .and_then(|rt| rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok())
             {
                 if let Ok(grad) = ctx.CreateLinearGradientBrush(
@@ -1393,7 +1507,8 @@ mod win_capsule {
                 ctx.DrawRoundedRectangle(&body_rr, &rim, 1.15, None);
             }
 
-            // Liquid plasma orb
+            let listening = matches!(state, CapsuleVisualState::Listening { .. });
+            let active = listening || matches!(state, CapsuleVisualState::Gliding { .. });
             let (is_dot, loudness, label, badge) = match state {
                 CapsuleVisualState::IdleDot => (true, 0.05, String::new(), None),
                 CapsuleVisualState::Listening {
@@ -1412,130 +1527,90 @@ mod win_capsule {
                     (false, *loudness, msg, Some(if *hands_free { "Esc" } else { "Hold" }))
                 }
                 CapsuleVisualState::Gliding { label, pulse } => {
-                    (false, (*pulse).clamp(0.15, 0.45), label.clone(), Some("Esc×2"))
+                    let pulse = if pulse.is_finite() { pulse.clamp(0.15, 0.45) } else { 0.15 };
+                    (false, pulse, label.clone(), Some("Esc×2"))
                 }
                 CapsuleVisualState::Notice { label } => {
                     (false, 0.12, label.clone(), None)
                 }
             };
 
-            let orb_r = if is_dot { 5.5 } else { ch_dip * 0.28 };
-            let ox = if is_dot { cw_dip * 0.5 } else { ch_dip * 0.52 };
-            let oy = ch_dip * 0.5;
-            let pts = liquid_orb_contour(ox, oy, orb_r, loudness, t, 28);
-            if let Ok(path) = build_d2d_closed_path(&dev.d2d_factory, &pts) {
-                let orb_stops = [
-                    D2D1_GRADIENT_STOP { position: 0.0, color: d2d_color(pal.orb_core) },
-                    D2D1_GRADIENT_STOP { position: 0.55, color: d2d_color(pal.orb_mid) },
-                    D2D1_GRADIENT_STOP { position: 1.0, color: d2d_color(pal.orb_outer) },
-                ];
-                if let Some(sc) = rt_grad
-                    .as_ref()
-                    .and_then(|rt| rt.CreateGradientStopCollection(&orb_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok())
-                {
-                    if let Ok(rbrush) = ctx.CreateRadialGradientBrush(
+            let loudness = if loudness.is_finite() { loudness.clamp(0.0, 1.0) } else { 0.0 };
+            let (ox, oy, orb_r) = pearl_layout(cw_dip, ch_dip);
+            let paint_pearl = || -> windows::core::Result<()> {
+                let rt = rt_grad?;
+                let stop = |(position, color)| D2D1_GRADIENT_STOP { position, color: d2d_color(color) };
+                if active {
+                    let film_stops = pearl_rim_stops(pal).map(stop);
+                    let sc = rt.CreateGradientStopCollection(&film_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+                    let start = D2D_POINT_2F { x: r, y: 1.0 };
+                    let end = D2D_POINT_2F { x: cw_dip - r, y: 1.0 };
+                    let film = ctx.CreateLinearGradientBrush(
+                        &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: start, endPoint: end },
+                        None, &sc,
+                    )?;
+                    ctx.DrawLine(start, end, &film, 0.85, None);
+                }
+
+                let pts = liquid_orb_contour(ox, oy, orb_r, loudness, t, 44);
+                let path = build_d2d_closed_path(&dev.d2d_factory, &pts)?;
+                let fill_radial = |dx: f32, dy: f32, origin_x: f32, origin_y: f32,
+                                   scale: f32, stops: [(f32, Rgba8); 3]| -> windows::core::Result<()> {
+                    let collection = rt.CreateGradientStopCollection(
+                        &stops.map(stop), D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP,
+                    )?;
+                    let brush = ctx.CreateRadialGradientBrush(
                         &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                            center: D2D_POINT_2F { x: ox, y: oy },
-                            gradientOriginOffset: D2D_POINT_2F {
-                                x: -orb_r * 0.30,
-                                y: -orb_r * 0.32,
-                            },
-                            radiusX: orb_r * 1.25,
-                            radiusY: orb_r * 1.25,
+                            center: D2D_POINT_2F { x: ox + orb_r * dx, y: oy + orb_r * dy },
+                            gradientOriginOffset: D2D_POINT_2F { x: orb_r * origin_x, y: orb_r * origin_y },
+                            radiusX: orb_r * scale,
+                            radiusY: orb_r * scale,
                         },
-                        None,
-                        &sc,
-                    ) {
-                        ctx.FillGeometry(&path, &rbrush, None);
-                    }
+                        None, &collection,
+                    )?;
+                    ctx.FillGeometry(&path, &brush, None);
+                    Ok(())
+                };
+                fill_radial(
+                    0.0, 0.0, -0.12, -0.16, 1.16,
+                    [(0.0, pal.orb_core), (0.56, pal.orb_mid), (1.0, pal.orb_outer)],
+                )?;
+                let glow = |dx: f32, dy: f32, scale: f32, c: Rgba8| {
+                    fill_radial(dx, dy, 0.0, 0.0, scale, [
+                        (0.0, c),
+                        (0.55, Rgba8(c.0, c.1, c.2, c.3 / 2)),
+                        (1.0, transparent(c)),
+                    ])
+                };
+                for lobe in pearl_lobes(pal, t) {
+                    glow(lobe.x, lobe.y, lobe.radius, lobe.color)?;
                 }
-            }
-            // Soft radial top-left specular sheen + bottom-right caustic refraction (zero flat sticker dot)
-            let spec_stops = [
-                D2D1_GRADIENT_STOP {
-                    position: 0.0,
-                    color: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.85 },
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 0.45,
-                    color: D2D1_COLOR_F { r: 0.88, g: 0.95, b: 1.0, a: 0.42 },
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 1.0,
-                    color: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.0 },
-                },
-            ];
-            if let Some(sc) = rt_grad
-                .as_ref()
-                .and_then(|rt| rt.CreateGradientStopCollection(&spec_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok())
-            {
-                let sx = ox - orb_r * 0.26;
-                let sy = oy - orb_r * 0.28;
-                let sr = orb_r * 0.54;
-                if let Ok(sb) = ctx.CreateRadialGradientBrush(
-                    &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                        center: D2D_POINT_2F { x: sx, y: sy },
-                        gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
-                        radiusX: sr,
-                        radiusY: sr,
-                    },
-                    None,
-                    &sc,
-                ) {
-                    ctx.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F { x: sx, y: sy },
-                            radiusX: sr,
-                            radiusY: sr,
-                        },
-                        &sb,
-                    );
-                }
-            }
-            let caustic_stops = [
-                D2D1_GRADIENT_STOP {
-                    position: 0.0,
-                    color: D2D1_COLOR_F { r: 0.73, g: 0.90, b: 0.99, a: 0.50 },
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 1.0,
-                    color: D2D1_COLOR_F { r: 0.73, g: 0.90, b: 0.99, a: 0.0 },
-                },
-            ];
-            if let Some(sc) = rt_grad
-                .as_ref()
-                .and_then(|rt| rt.CreateGradientStopCollection(&caustic_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok())
-            {
-                let cx = ox + orb_r * 0.26;
-                let cy = oy + orb_r * 0.30;
-                let cr = orb_r * 0.46;
-                if let Ok(cb) = ctx.CreateRadialGradientBrush(
-                    &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                        center: D2D_POINT_2F { x: cx, y: cy },
-                        gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
-                        radiusX: cr,
-                        radiusY: cr,
-                    },
-                    None,
-                    &sc,
-                ) {
-                    ctx.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F { x: cx, y: cy },
-                            radiusX: cr,
-                            radiusY: cr,
-                        },
-                        &cb,
-                    );
-                }
+                glow(-0.08, -0.12, 0.62, Rgba8(255, 254, 250, 136))?;
+                glow(0.45, 0.49, 0.43, Rgba8(255, 224, 211, 108))?;
+                let rim = ctx.CreateSolidColorBrush(&d2d_color(Rgba8(255, 255, 255, 174)), None)?;
+                ctx.DrawGeometry(&path, &rim, 0.8, None);
+                let crescent = build_d2d_closed_path(&dev.d2d_factory, &pearl_crescent(ox, oy, orb_r))?;
+                let spec = ctx.CreateSolidColorBrush(&d2d_color(Rgba8(255, 255, 255, 226)), None)?;
+                ctx.FillGeometry(&crescent, &spec, None);
+                Ok(())
+            };
+            if let Err(error) = paint_pearl() {
+                let _ = interop.EndDraw();
+                eprintln!("Direct2D pearl rendering failed: {error}");
+                return false;
             }
 
-            if !is_dot {
-                let mut text_x = ox + orb_r + 12.0;
-                if matches!(state, CapsuleVisualState::Listening { .. }) {
+            let wave_width = if listening { 42.0 } else { 0.0 };
+            let badge_width = if badge.is_some() { 52.0 } else { 12.0 };
+            let content_left = ox + orb_r + 12.0;
+            let text_left = content_left + wave_width;
+            let text_right = cw_dip - badge_width - 14.0;
+            if !is_dot && text_right >= text_left + 20.0 {
+                if listening {
+                    let wave_colors = pearl_wave_colors(pal);
                     let bars = waveform_bar_heights(loudness, t);
                     if let (Ok(wbrush), Ok(style)) = (
-                        ctx.CreateSolidColorBrush(&d2d_color(pal.wave_bar), None),
+                        ctx.CreateSolidColorBrush(&d2d_color(wave_colors[0]), None),
                         dev.d2d_factory.CreateStrokeStyle(
                             &D2D1_STROKE_STYLE_PROPERTIES1 {
                                 startCap: D2D1_CAP_STYLE_ROUND,
@@ -1548,8 +1623,9 @@ mod win_capsule {
                     ) {
                         let max_h = ch_dip * 0.42;
                         for (i, &bh_n) in bars.iter().enumerate() {
+                            wbrush.SetColor(&d2d_color(wave_colors[i]));
                             let bh = (max_h * bh_n).max(3.5);
-                            let bx = text_x + (i as f32) * 6.5;
+                            let bx = content_left + (i as f32) * 6.5;
                             ctx.DrawLine(
                                 D2D_POINT_2F { x: bx, y: oy - bh * 0.5 },
                                 D2D_POINT_2F { x: bx, y: oy + bh * 0.5 },
@@ -1559,11 +1635,8 @@ mod win_capsule {
                             );
                         }
                     }
-                    text_x += 42.0;
                 }
 
-                let badge_w = if badge.is_some() { 52.0 } else { 12.0 };
-                let text_right = (cw_dip - badge_w - 14.0).max(text_x + 20.0);
                 if let Ok(tbrush) = ctx.CreateSolidColorBrush(&d2d_color(pal.text_primary), None) {
                     let wide = to_wide(&label);
                     let slice = &wide[..wide.len().saturating_sub(1)];
@@ -1571,7 +1644,7 @@ mod win_capsule {
                         slice,
                         &dev.text_primary_fmt,
                         &D2D_RECT_F {
-                            left: text_x,
+                            left: text_left,
                             top: 2.0,
                             right: text_right,
                             bottom: ch_dip - 2.0,
@@ -1583,7 +1656,7 @@ mod win_capsule {
                 }
 
                 if let Some(btxt) = badge {
-                    let bx = cw_dip - badge_w - 10.0;
+                    let bx = cw_dip - badge_width - 10.0;
                     let by = (ch_dip - 22.0) * 0.5;
                     if let Ok(bb) = ctx.CreateSolidColorBrush(&d2d_color(pal.badge_bg), None) {
                         ctx.FillRoundedRectangle(
@@ -1591,7 +1664,7 @@ mod win_capsule {
                                 rect: D2D_RECT_F {
                                     left: bx,
                                     top: by,
-                                    right: bx + badge_w,
+                                    right: bx + badge_width,
                                     bottom: by + 22.0,
                                 },
                                 radiusX: 11.0,
@@ -1609,7 +1682,7 @@ mod win_capsule {
                             &D2D_RECT_F {
                                 left: bx,
                                 top: by,
-                                right: bx + badge_w,
+                                right: bx + badge_width,
                                 bottom: by + 22.0,
                             },
                             &bt,
@@ -1620,8 +1693,7 @@ mod win_capsule {
                 }
             }
 
-            let _ = interop.EndDraw();
-            true
+            interop.EndDraw().is_ok()
         }
     }
 
@@ -1709,7 +1781,7 @@ mod win_capsule {
                 (
                     mi.rcWork.left,
                     mi.rcWork.top,
-                    (mi.rcWork.right - mi.rcWork.left).max(640),
+                    mi.rcWork.right - mi.rcWork.left,
                 )
             } else {
                 (0, 0, 1920)
@@ -1769,15 +1841,13 @@ mod win_capsule {
             let dpi_scale = dpi_px / 96.0;
             let win_w_px = (max_w_dip * dpi_scale).ceil() as i32;
             let win_h_px = (max_h_dip * dpi_scale).ceil() as i32;
-            let _ = SetWindowPos(
-                hwnd,
-                HWND_TOPMOST,
-                wx + (ww - win_w_px) / 2,
-                wy + (12.0 * dpi_scale).round() as i32,
-                win_w_px,
-                win_h_px,
-                SWP_NOACTIVATE,
-            );
+            let window_left = wx + (ww - win_w_px).div_euclid(2);
+            let window_top = wy + (12.0 * dpi_scale).round() as i32;
+            let center_x_in_window = (wx - window_left) as f32 + ww as f32 * 0.5;
+            SetWindowPos(
+                hwnd, HWND_TOPMOST, window_left, window_top,
+                win_w_px, win_h_px, SWP_NOACTIVATE,
+            ).map_err(|e| WinglideError::PlatformError(format!("SetWindowPos: {e}")))?;
 
             let dev = CompDevice::new()?;
             let mut palette = GlassPalette::resolve(theme_pref);
@@ -1787,6 +1857,7 @@ mod win_capsule {
                 palette,
                 win_w_px as u32,
                 win_h_px as u32,
+                center_x_in_window,
             )?;
 
             RegisterHotKey(hwnd, HOTKEY_MAIN_ID, HOT_KEY_MODIFIERS(mods), vk).map_err(|e| {
@@ -1809,8 +1880,11 @@ mod win_capsule {
             let mut sp_w = Spring1D::new(iw);
             let mut sp_h = Spring1D::new(ih);
             let mut sp_r = Spring1D::new(ir);
-            tree.update_geometry(win_w_px as f32, iw * dpi_scale, ih * dpi_scale, ir * dpi_scale);
-            tree.paint(&dev, palette, dpi_scale, iw, ih, &state, 0.0);
+            tree.update_geometry(iw * dpi_scale, ih * dpi_scale, ir * dpi_scale)
+                .map_err(|e| WinglideError::PlatformError(format!("Initial capsule geometry: {e}")))?;
+            if !tree.paint(&dev, palette, dpi_scale, iw, ih, &state, 0.0) {
+                return Err(WinglideError::PlatformError("Initial capsule paint failed".into()));
+            }
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
 
             let mut trigger = DualModeTrigger::new();
@@ -1823,7 +1897,7 @@ mod win_capsule {
             let mut timer_active = false;
             let mut notice_until: Option<Instant> = None;
             let (stt_tx, stt_rx) = mpsc::channel::<(u64, Result<String, String>)>();
-            let t0 = Instant::now();
+            let mut animation_time = 0.0f32;
             let mut last_tick = Instant::now();
 
             println!(
@@ -1839,15 +1913,9 @@ mod win_capsule {
                 if msg.message == WM_APP_THEME_REFRESH {
                     palette = GlassPalette::resolve(theme_pref);
                     tree.apply_palette(&dev, palette);
-                    let _ = tree.paint(
-                        &dev,
-                        palette,
-                        dpi_scale,
-                        sp_w.x,
-                        sp_h.x,
-                        &state,
-                        t0.elapsed().as_secs_f32(),
-                    );
+                    if !tree.paint(&dev, palette, dpi_scale, sp_w.x, sp_h.x, &state, animation_time) {
+                        eprintln!("Capsule theme repaint failed");
+                    }
                 }
 
                 if msg.message == WM_HOTKEY {
@@ -1909,7 +1977,12 @@ mod win_capsule {
                                     }
                                 }
                                 if !timer_active {
-                                    let _ = SetTimer(hwnd, TIMER_ANIM_ID, 16, None);
+                                    last_tick = Instant::now();
+                                    if SetTimer(hwnd, TIMER_ANIM_ID, 16, None) == 0 {
+                                        return Err(WinglideError::PlatformError(
+                                            "Unable to start capsule animation timer".into(),
+                                        ));
+                                    }
                                     timer_active = true;
                                 }
                             }
@@ -2007,8 +2080,11 @@ mod win_capsule {
                 }
 
                 if msg.message == WM_TIMER && msg.wParam.0 == TIMER_ANIM_ID {
-                    let dt = last_tick.elapsed().as_secs_f32().clamp(0.001, 0.1);
-                    last_tick = Instant::now();
+                    let now = Instant::now();
+                    let elapsed = now.duration_since(last_tick).as_secs_f32();
+                    last_tick = now;
+                    let dt = elapsed.clamp(0.001, 0.1);
+                    let spring_dt = dt.min(1.0 / 30.0);
 
                     // Zero-hook hold-release detection strictly during active Listening frames
                     if matches!(trigger.state(), crate::voice_input::TriggerState::Holding { .. }) {
@@ -2064,16 +2140,16 @@ mod win_capsule {
                     sp_w.set_target(tw);
                     sp_h.set_target(th);
                     sp_r.set_target(tr);
-                    let settled = sp_w.step(dt) & sp_h.step(dt) & sp_r.step(dt);
-
-                    let t = t0.elapsed().as_secs_f32();
+                    let settled = sp_w.step(spring_dt) & sp_h.step(spring_dt) & sp_r.step(spring_dt);
+                    animation_time += spring_dt;
                     tree.update_geometry(
-                        win_w_px as f32,
                         sp_w.x * dpi_scale,
                         sp_h.x * dpi_scale,
                         sp_r.x * dpi_scale,
-                    );
-                    let _ = tree.paint(&dev, palette, dpi_scale, sp_w.x, sp_h.x, &state, t);
+                    ).map_err(|e| WinglideError::PlatformError(format!("Animated capsule geometry: {e}")))?;
+                    if !tree.paint(&dev, palette, dpi_scale, sp_w.x, sp_h.x, &state, animation_time) {
+                        eprintln!("Capsule animation paint failed");
+                    }
 
                     // Sleep cleanly at 0.000% CPU as soon as IdleDot spring finishes!
                     if settled && matches!(state, CapsuleVisualState::IdleDot) && timer_active {
