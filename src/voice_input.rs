@@ -1,5 +1,5 @@
-//! Pure-Rust event-driven WASAPI tap-to-toggle audio capture, gain-invariant relative loudness
-//! tracking, zero-weight P10 adaptive silence trimming, and unified BYOK / local HTTP STT routing.
+//! Event-driven WASAPI hold-to-talk and tap-lock capture, relative loudness tracking,
+//! P10 adaptive silence trimming and HTTP or native offline Windows speech recognition.
 //!
 //! Design invariants:
 //! - Zero external audio crates (`cpal`/`hound`) and zero bundled ML weights (`<150 KB` footprint).
@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 /// Target sample rate for compact speech-to-text upload (16 kHz mono 16-bit PCM WAV).
 pub const TARGET_STT_SAMPLE_RATE: u32 = 16_000;
-/// Maximum single tap-to-toggle utterance duration to bound RAM (120 seconds).
+/// Maximum single recorded utterance duration to bound RAM (120 seconds).
 pub const MAX_UTTERANCE_SECS: usize = 120;
 /// Dead-mic signal threshold (`-65 dBFS`, above quiet room thermal floor, catches all-zero streams).
 pub const DEAD_MIC_PEAK_THRESHOLD: f32 = 0.00056;
@@ -52,6 +52,7 @@ impl LoudnessTracker {
     }
 
     pub fn update(&mut self, rms: f32, dt_secs: f32) -> f32 {
+        if !rms.is_finite() || !dt_secs.is_finite() { return 0.0; }
         let e = rms.max(0.0);
         let dt = dt_secs.clamp(0.001, 0.25);
         if !self.initialized {
@@ -94,6 +95,7 @@ impl SignalWatch {
 
     /// Returns `true` when the microphone appears muted/dead (`peak < -65 dBFS` for >= 3.0s).
     pub fn observe(&mut self, peak: f32, dt_secs: f32) -> bool {
+        if !peak.is_finite() || !dt_secs.is_finite() { return false; }
         if peak >= DEAD_MIC_PEAK_THRESHOLD {
             self.ever_heard = true;
             self.silent_secs = 0.0;
@@ -107,10 +109,13 @@ impl SignalWatch {
     }
 }
 
-/// Zero-hook single-tap recording toggle.
+pub const HOLD_TO_TALK_THRESHOLD_MS: u64 = 280;
+
+/// Zero-hook hold-to-talk and hands-free lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TriggerState {
     Idle,
+    PendingHoldOrTap { pressed_at: Instant },
     HandsFreeLocked,
 }
 
@@ -144,16 +149,37 @@ impl DualModeTrigger {
         self.state
     }
 
-    pub fn on_hotkey_press(&mut self) -> TriggerAction {
+    pub fn on_hotkey_press_at(&mut self, now: Instant) -> TriggerAction {
         match self.state {
             TriggerState::Idle => {
-                self.state = TriggerState::HandsFreeLocked;
+                self.state = TriggerState::PendingHoldOrTap { pressed_at: now };
                 TriggerAction::StartListening
             }
-            TriggerState::HandsFreeLocked => {
-                self.state = TriggerState::Idle;
-                TriggerAction::CommitAndStop
-            }
+            TriggerState::PendingHoldOrTap { .. } => TriggerAction::None,
+            TriggerState::HandsFreeLocked => self.on_tray_toggle(),
+        }
+    }
+
+    pub fn on_hotkey_release_at(&mut self, now: Instant) -> TriggerAction {
+        let TriggerState::PendingHoldOrTap { pressed_at } = self.state else {
+            return TriggerAction::None;
+        };
+        if now.saturating_duration_since(pressed_at) >= Duration::from_millis(HOLD_TO_TALK_THRESHOLD_MS) {
+            self.state = TriggerState::Idle;
+            TriggerAction::CommitAndStop
+        } else {
+            self.state = TriggerState::HandsFreeLocked;
+            TriggerAction::None
+        }
+    }
+
+    pub fn on_tray_toggle(&mut self) -> TriggerAction {
+        if self.state == TriggerState::Idle {
+            self.state = TriggerState::HandsFreeLocked;
+            TriggerAction::StartListening
+        } else {
+            self.state = TriggerState::Idle;
+            TriggerAction::CommitAndStop
         }
     }
 
@@ -222,6 +248,7 @@ pub fn trim_silence_p10(samples_16k: &[f32]) -> Option<Vec<f32>> {
     for k in 0..num_frames {
         let frame = &samples_16k[k * FRAME_SAMPLES..(k + 1) * FRAME_SAMPLES];
         let sq: f32 = frame.iter().map(|&x| x * x).sum();
+        if !sq.is_finite() { return None; }
         rms_frames.push((sq / FRAME_SAMPLES as f32).sqrt());
     }
     let mut sorted = rms_frames.clone();
@@ -273,6 +300,7 @@ pub fn encode_wav_pcm16_mono(samples_16k: &[f32], sample_rate: u32) -> Vec<u8> {
     wav.extend_from_slice(b"data");
     wav.extend_from_slice(&data_bytes.to_le_bytes());
     for &s in samples_16k {
+        let s = if s.is_finite() { s } else { 0.0 };
         let clamped = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
         wav.extend_from_slice(&clamped.to_le_bytes());
     }
@@ -284,6 +312,7 @@ pub enum SttProvider {
     OpenAiCompat,
     Groq,
     Gemini,
+    WindowsSapi,
 }
 
 impl SttProvider {
@@ -292,6 +321,7 @@ impl SttProvider {
             Self::OpenAiCompat => "openai_compat",
             Self::Groq => "groq",
             Self::Gemini => "gemini",
+            Self::WindowsSapi => "windows_sapi",
         }
     }
 }
@@ -316,7 +346,7 @@ impl std::fmt::Debug for SttConfig {
 }
 
 impl SttConfig {
-    /// Auto-discover speech-to-text endpoint from standard environment variables:
+    /// `WINGLIDE_STT_PROVIDER=windows` forces offline recognition. Otherwise prefer:
     /// 1. `WINGLIDE_STT_URL` (local zero-cloud `whisper-server`/`speaches` or custom OpenAI-compat)
     /// 2. `GROQ_API_KEY` (`whisper-large-v3-turbo`, ~300ms latency)
     /// 3. `OPENAI_API_KEY` (`gpt-4o-mini-transcribe`)
@@ -332,6 +362,12 @@ impl SttConfig {
                 .map(|v| v.trim().to_owned())
                 .filter(|v| !v.is_empty())
         };
+        if nonempty("WINGLIDE_STT_PROVIDER").is_some_and(|s| s.eq_ignore_ascii_case("windows")) {
+            return Ok(Some(Self {
+                provider: SttProvider::WindowsSapi,
+                endpoint_url: String::new(), api_key: String::new(), model: String::new(),
+            }));
+        }
         let model = |default: &str| nonempty("WINGLIDE_STT_MODEL").unwrap_or_else(|| default.into());
         let endpoint = |url: &str| {
             let base = url.trim().trim_end_matches('/');
@@ -412,12 +448,13 @@ fn shared_stt_agent() -> &'static ureq::Agent {
     })
 }
 
-/// Transcribe a compact 16 kHz mono WAV buffer via the configured BYOK or local HTTP STT endpoint.
+/// Transcribe a compact 16 kHz mono WAV via native Windows Speech or the configured HTTP endpoint.
 pub fn transcribe_wav_bytes(cfg: &SttConfig, wav_bytes: &[u8]) -> WinglideResult<String> {
-    let agent = shared_stt_agent();
-
     match cfg.provider {
+        SttProvider::WindowsSapi => transcribe_wav_windows_sapi(wav_bytes)
+            .map_err(WinglideError::PlatformError),
         SttProvider::OpenAiCompat | SttProvider::Groq => {
+            let agent = shared_stt_agent();
             let boundary = format!("----WinGlideAudioBoundary{}", crate::types::now_epoch_ms());
             let mut body = Vec::with_capacity(wav_bytes.len() + 512);
             body.extend_from_slice(
@@ -468,6 +505,7 @@ pub fn transcribe_wav_bytes(cfg: &SttConfig, wav_bytes: &[u8]) -> WinglideResult
             Ok(text.trim().to_string())
         }
         SttProvider::Gemini => {
+            let agent = shared_stt_agent();
             let b64 = base64::engine::general_purpose::STANDARD.encode(wav_bytes);
             let payload = serde_json::json!({
                 "contents": [{
@@ -503,6 +541,150 @@ pub fn transcribe_wav_bytes(cfg: &SttConfig, wav_bytes: &[u8]) -> WinglideResult
                     )
                 })?;
             Ok(text.trim().to_string())
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn transcribe_wav_windows_sapi(_: &[u8]) -> Result<String, String> {
+    Err("Windows Speech requires Windows".into())
+}
+
+#[cfg(windows)]
+pub use win_sapi::transcribe_wav_windows_sapi;
+
+#[cfg(windows)]
+struct TaskMemString(windows::core::PWSTR);
+
+#[cfg(windows)]
+impl Drop for TaskMemString {
+    fn drop(&mut self) {
+        unsafe { windows::Win32::System::Com::CoTaskMemFree(Some(self.0.as_ptr().cast())) };
+    }
+}
+
+#[cfg(windows)]
+mod win_sapi {
+    use super::{Duration, Instant, TaskMemString};
+    use std::{fs::OpenOptions, io::Write, os::windows::ffi::OsStrExt, path::PathBuf};
+    use windows::core::{Error, Interface, IUnknown, HRESULT, PCWSTR, PWSTR};
+    use windows::Win32::{Foundation::RPC_S_CALLPENDING, Media::Speech::*, System::Com::*};
+
+    struct CoUninitGuard;
+    impl Drop for CoUninitGuard {
+        fn drop(&mut self) { unsafe { CoUninitialize() } }
+    }
+
+    struct TempWavGuard(PathBuf);
+    impl Drop for TempWavGuard {
+        fn drop(&mut self) {
+            if let Err(e) = std::fs::remove_file(&self.0) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("Temporary speech audio cleanup failed: {e}");
+                }
+            }
+        }
+    }
+
+    const NO_PACK: &str = "No Windows Speech pack · set GROQ_API_KEY or WINGLIDE_STT_URL";
+    fn speech_error(e: Error) -> String { format!("Windows Speech: {e}") }
+    fn recognizer_error(e: Error) -> String {
+        match e.code().0 as u32 {
+            0x8004503a | 0x80045077 | 0x80040154 | 0x80070002 | 0x80070003 => NO_PACK.into(),
+            _ => speech_error(e),
+        }
+    }
+
+    pub fn transcribe_wav_windows_sapi(wav_bytes: &[u8]) -> Result<String, String> {
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().map_err(speech_error)?;
+            let _com = CoUninitGuard;
+            let id = CoCreateGuid().map_err(speech_error)?;
+            let path = std::env::temp_dir().join(format!("winglide-speech-{id:?}.wav"));
+            let mut file = OpenOptions::new().write(true).create_new(true).open(&path)
+                .map_err(|e| format!("Create temporary speech audio: {e}"))?;
+            let wav = TempWavGuard(path);
+            let written = file.write_all(wav_bytes);
+            drop(file);
+            written.map_err(|e| format!("Write temporary speech audio: {e}"))?;
+
+            let recognizer: ISpRecognizer = CoCreateInstance(&SpInprocRecognizer, None, CLSCTX_INPROC_SERVER)
+                .map_err(recognizer_error)?;
+            let category: ISpObjectTokenCategory = CoCreateInstance(&SpObjectTokenCategory, None, CLSCTX_INPROC_SERVER)
+                .map_err(recognizer_error)?;
+            category.SetId(SPCAT_RECOGNIZERS, false).map_err(recognizer_error)?;
+            let id = TaskMemString(category.GetDefaultTokenId().map_err(recognizer_error)?);
+            if id.0.is_null() { return Err(NO_PACK.into()); }
+            let token: ISpObjectToken = CoCreateInstance(&SpObjectToken, None, CLSCTX_INPROC_SERVER)
+                .map_err(recognizer_error)?;
+            token.SetId(PCWSTR::null(), PCWSTR(id.0.as_ptr()), false).map_err(recognizer_error)?;
+            recognizer.SetRecognizer(&token).map_err(recognizer_error)?;
+            let wide: Vec<_> = wav.0.as_os_str().encode_wide().chain([0]).collect();
+            let stream: ISpStream = CoCreateInstance(&SpStream, None, CLSCTX_INPROC_SERVER).map_err(speech_error)?;
+            stream.BindToFile(PCWSTR(wide.as_ptr()), SPFM_OPEN_READONLY, None, None, 0).map_err(speech_error)?;
+            recognizer.SetInput(&stream, true).map_err(speech_error)?;
+            let context = recognizer.CreateRecoContext().map_err(speech_error)?;
+            let interest = (1u64 << SPEI_RESERVED1.0) | (1u64 << SPEI_RESERVED2.0)
+                | (1u64 << SPEI_RECOGNITION.0) | (1u64 << SPEI_END_SR_STREAM.0);
+            context.SetInterest(interest, interest).map_err(speech_error)?;
+            context.SetNotifyWin32Event().map_err(speech_error)?;
+            let grammar = context.CreateGrammar(1).map_err(speech_error)?;
+            grammar.LoadDictation(PCWSTR::null(), SPLO_STATIC).map_err(recognizer_error)?;
+            grammar.SetDictationState(SPRS_ACTIVE).map_err(speech_error)?;
+            let result = collect_phrases(&context);
+            let _ = grammar.SetDictationState(SPRS_INACTIVE);
+            let _ = recognizer.SetInput(None, false);
+            let _ = stream.Close();
+            drop((grammar, context, recognizer, stream, token, category));
+            result
+        }
+    }
+
+    unsafe fn collect_phrases(context: &ISpRecoContext) -> Result<String, String> {
+        const TIMEOUT: &str = "Windows Speech timed out";
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let notify = context.GetNotifyEventHandle();
+        let mut phrases = Vec::new();
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() { return Err(TIMEOUT.into()); }
+            let ms = left.as_millis().max(1) as u32;
+            match CoWaitForMultipleHandles(COWAIT_DEFAULT.0 as u32, ms, &[notify]) {
+                Ok(_) => {}
+                Err(e) if e.code() == RPC_S_CALLPENDING => return Err(TIMEOUT.into()),
+                Err(e) => return Err(speech_error(e)),
+            }
+            loop {
+                if Instant::now() >= deadline { return Err(TIMEOUT.into()); }
+                let mut event = SPEVENT::default();
+                let mut fetched = 0;
+                context.GetEvents(1, &mut event, &mut fetched).map_err(speech_error)?;
+                if fetched == 0 { break; }
+                let bits = event._bitfield as u32;
+                let id = SPEVENTENUM((bits & 0xffff) as i32);
+                if id == SPEI_END_SR_STREAM {
+                    HRESULT(event.lParam.0 as i32).ok().map_err(speech_error)?;
+                    return Ok(phrases.join(" "));
+                }
+                // SpClearEvent ownership: consume the transferred reference exactly once.
+                let kind = SPEVENTLPARAMTYPE((bits >> 16) as i32);
+                let ptr = event.lParam.0 as *mut std::ffi::c_void;
+                let object = match kind {
+                    SPET_LPARAM_IS_OBJECT | SPET_LPARAM_IS_TOKEN if !ptr.is_null() => Some(IUnknown::from_raw(ptr)),
+                    SPET_LPARAM_IS_POINTER | SPET_LPARAM_IS_STRING => { CoTaskMemFree(Some(ptr)); None }
+                    _ => None,
+                };
+                if id != SPEI_RECOGNITION { continue; }
+                let object = object.filter(|_| kind == SPET_LPARAM_IS_OBJECT)
+                    .ok_or("Windows Speech returned an invalid recognition event")?;
+                let phrase: ISpPhrase = object.cast().map_err(speech_error)?;
+                let mut text = TaskMemString(PWSTR::null());
+                phrase.GetText(0, SPPR_ALL_ELEMENTS.0 as u32, true, &mut text.0, None).map_err(speech_error)?;
+                if !text.0.is_null() {
+                    let value = text.0.to_string().map_err(|e| format!("Windows Speech text: {e}"))?;
+                    if !value.trim().is_empty() { phrases.push(value.trim().to_owned()); }
+                }
+            }
         }
     }
 }
@@ -571,7 +753,10 @@ impl MicCaptureHandle {
     }
 
     pub fn start_for_device(device_id: Option<&str>) -> WinglideResult<Self> {
-        let stop = Arc::new(AtomicBool::new(false));
+        Self::open_for_device(device_id, Arc::new(AtomicBool::new(false)))
+    }
+
+    pub(crate) fn open_for_device(device_id: Option<&str>, stop: Arc<AtomicBool>) -> WinglideResult<Self> {
         let live_rms_bits = Arc::new(AtomicU32::new(0));
         let live_peak_bits = Arc::new(AtomicU32::new(0));
         let samples = Arc::new(Mutex::new(Vec::<f32>::with_capacity(48_000 * 5)));
@@ -685,7 +870,7 @@ impl Drop for MicCaptureHandle {
 #[cfg(windows)]
 mod win_wasapi {
     use super::*;
-    use windows::core::{Interface, BSTR, GUID, PCWSTR, PWSTR};
+    use windows::core::{Interface, BSTR, GUID, PCWSTR};
     use windows::Win32::Foundation::{CloseHandle, HANDLE, RPC_E_CHANGED_MODE, WAIT_OBJECT_0};
     use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
     use windows::Win32::Media::Audio::{
@@ -734,17 +919,9 @@ mod win_wasapi {
         Ok(Some(ComMtaGuard))
     }
 
-    struct EndpointIdGuard(PWSTR);
-
-    impl Drop for EndpointIdGuard {
-        fn drop(&mut self) {
-            unsafe { CoTaskMemFree(Some(self.0.as_ptr().cast())) };
-        }
-    }
-
     fn endpoint_id(device: &IMMDevice) -> Option<String> {
         unsafe {
-            let owned = EndpointIdGuard(device.GetId().ok()?);
+            let owned = TaskMemString(device.GetId().ok()?);
             if owned.0.is_null() {
                 return None;
             }
@@ -1062,6 +1239,7 @@ mod win_wasapi {
                                 }
                             }
                             let mono = sum / (channels as f32);
+                            let mono = if mono.is_finite() { mono.clamp(-1.0, 1.0) } else { 0.0 };
                             sq_sum += mono * mono;
                             peak = peak.max(mono.abs());
                             chunk.push(mono);
@@ -1088,6 +1266,10 @@ mod win_wasapi {
 mod tests {
     #[test]
     fn local_stt_policy() {
+        let forced = SttConfig::resolve(|k| Some(if k == "WINGLIDE_STT_PROVIDER" {
+            "WINDOWS".into()
+        } else { "configured".into() })).unwrap().unwrap();
+        assert_eq!(forced.provider, SttProvider::WindowsSapi);
         let resolve = |url: Option<&str>| SttConfig::resolve(|k| {
             match k {
                 "WINGLIDE_LOCAL_ONLY" => Some("yes"),
@@ -1201,23 +1383,48 @@ mod tests {
     }
 
     #[test]
-    fn dual_mode_trigger_toggles_on_press_only() {
-        let mut trig = DualModeTrigger::new();
+    fn dual_mode_hold() {
+        for ms in [280, 281, 1000] {
+            let t = Instant::now();
+            let mut tr = DualModeTrigger::new();
+            assert_eq!(tr.on_hotkey_press_at(t), TriggerAction::StartListening);
+            assert_eq!(tr.on_hotkey_press_at(t + Duration::from_millis(100)), TriggerAction::None);
+            assert_eq!(tr.state(), TriggerState::PendingHoldOrTap { pressed_at: t });
+            assert_eq!(tr.on_hotkey_release_at(t + Duration::from_millis(ms)), TriggerAction::CommitAndStop);
+            assert_eq!(tr.state(), TriggerState::Idle);
+            assert_eq!(tr.on_hotkey_release_at(t), TriggerAction::None);
+        }
+    }
 
-        assert_eq!(trig.state(), TriggerState::Idle);
-        assert_eq!(trig.on_cancel(), TriggerAction::None);
+    #[test]
+    fn dual_mode_tap() {
+        let t = Instant::now() + Duration::from_secs(1);
+        for ms in [0, 1, 100, 279, -1i32] {
+            let mut tr = DualModeTrigger::new();
+            tr.on_hotkey_press_at(t);
+            let release = t + Duration::from_millis((ms + 1) as u64) - Duration::from_millis(1);
+            assert_eq!(tr.on_hotkey_release_at(release), TriggerAction::None);
+            assert_eq!(tr.state(), TriggerState::HandsFreeLocked);
+            assert_eq!(tr.on_hotkey_press_at(t + Duration::from_secs(1)), TriggerAction::CommitAndStop);
+            assert_eq!(tr.on_hotkey_release_at(t), TriggerAction::None);
+        }
+    }
 
-        assert_eq!(trig.on_hotkey_press(), TriggerAction::StartListening);
-        assert_eq!(trig.state(), TriggerState::HandsFreeLocked);
-
-        assert_eq!(trig.on_hotkey_press(), TriggerAction::CommitAndStop);
-        assert_eq!(trig.state(), TriggerState::Idle);
-
-        assert_eq!(trig.on_hotkey_press(), TriggerAction::StartListening);
-        assert_eq!(trig.state(), TriggerState::HandsFreeLocked);
-
-        assert_eq!(trig.on_cancel(), TriggerAction::Cancel);
-        assert_eq!(trig.state(), TriggerState::Idle);
-        assert_eq!(trig.on_cancel(), TriggerAction::None);
+    #[test]
+    fn dual_mode_tray_and_cancel() {
+        let mut tr = DualModeTrigger::new();
+        let t = Instant::now();
+        assert_eq!(tr.on_tray_toggle(), TriggerAction::StartListening);
+        assert_eq!(tr.state(), TriggerState::HandsFreeLocked);
+        assert_eq!(tr.on_tray_toggle(), TriggerAction::CommitAndStop);
+        tr.on_hotkey_press_at(t);
+        assert_eq!(tr.on_tray_toggle(), TriggerAction::CommitAndStop);
+        assert_eq!(tr.on_hotkey_release_at(t), TriggerAction::None);
+        tr.on_hotkey_press_at(t);
+        assert_eq!(tr.on_cancel(), TriggerAction::Cancel);
+        tr.on_tray_toggle();
+        assert_eq!(tr.on_cancel(), TriggerAction::Cancel);
+        assert_eq!(tr.state(), TriggerState::Idle);
+        assert_eq!(tr.on_cancel(), TriggerAction::None);
     }
 }

@@ -90,13 +90,17 @@ pub struct WinglideServer {
     last_frame: Option<(Option<u64>, image::RgbaImage)>,
     last_som_frame: Option<(Option<u64>, image::RgbaImage)>,
     pending_mcp_image: Option<Vec<u8>>,
+    standalone_endpoint: Option<ByokEndpointConfig>,
     capture_dir: PathBuf,
     playbooks_root: PathBuf,
 }
 
 impl WinglideServer {
     pub fn new(cfg: ServerConfig) -> Self {
-        let arbiter = Arc::new(InputArbiter::new());
+        Self::with_arbiter(cfg, Arc::new(InputArbiter::new()))
+    }
+
+    pub(crate) fn with_arbiter(cfg: ServerConfig, arbiter: Arc<InputArbiter>) -> Self {
         arbiter.start_hooks(cfg.dry_run);
         let input = DesktopInput::new(cfg.dry_run);
         let capturer = ScreenCapturer::new(cfg.dry_run);
@@ -121,6 +125,7 @@ impl WinglideServer {
             last_frame: None,
             last_som_frame: None,
             pending_mcp_image: None,
+            standalone_endpoint: None,
             capture_dir,
             playbooks_root,
         }
@@ -230,12 +235,21 @@ impl WinglideServer {
             "winglide_pipeline" => self.tool_pipeline(args),
             "winglide_overlay" => self.tool_overlay(args),
             "winglide_run_script" => self.tool_run_script(args),
-            "winglide_fast_loop" => self.tool_fast_loop(args),
+            "winglide_fast_loop" => self.tool_fast_loop(args, None),
             "winglide_status" => self.tool_status(),
             other => Err(WinglideError::InvalidArgument(format!(
                 "unknown tool '{other}'"
             ))),
         }
+    }
+
+    fn ensure_live_hooks_ready(&self) -> WinglideResult<()> {
+        if !self.cfg.dry_run && !self.arbiter.hooks_active() {
+            return Err(WinglideError::PlatformError(
+                "Emergency-stop and human-yield hooks failed to initialize; refusing live mutating action.".into(),
+            ));
+        }
+        Ok(())
     }
 
     fn require_writable(&self, action: &str) -> WinglideResult<()> {
@@ -254,7 +268,7 @@ impl WinglideServer {
                 "Double-Esc emergency stop is latched; restart the WinGlide MCP server after human review to resume".into(),
             ));
         }
-        Ok(())
+        self.ensure_live_hooks_ready()
     }
 
     fn effective_trust_mode(&self, args: &Value) -> WinglideResult<TrustMode> {
@@ -1557,7 +1571,7 @@ impl WinglideServer {
                     }
                     json!({ "ok": true, "slept_ms": ms })
                 }
-                "snapshot" => self.tool_snapshot(step, false)?,
+                "snapshot" => self.tool_snapshot(&pipeline_snapshot_args(args, step), false)?,
                 other => {
                     return Err(WinglideError::InvalidArgument(format!(
                         "unsupported pipeline op '{other}'"
@@ -1575,10 +1589,7 @@ impl WinglideServer {
             }
         }
         let final_snapshot = if return_snapshot {
-            let mut snapshot_args = json!({ "include_image": true });
-            if let Some(save_image) = args.get("save_image") {
-                snapshot_args["save_image"] = save_image.clone();
-            }
+            let snapshot_args = pipeline_snapshot_args(args, &json!({ "include_image": true }));
             Some(self.tool_snapshot(&snapshot_args, true)?)
         } else {
             None
@@ -1748,12 +1759,14 @@ impl WinglideServer {
                     let ro = caller_ro || self.cfg.read_only || eff_mode == TrustMode::Guide;
                     (s, ro)
                 };
+                if !ro_flag { self.require_writable(&action)?; }
                 let mut bridge = McpScriptBridge {
                     server: self,
                     mode: eff_mode,
                 };
                 let outcome = run_sandbox_script(&mut bridge, &source, ro_flag)?;
                 if outcome.ok
+                    && !ro_flag
                     && !self.cfg.dry_run
                     && !self.cfg.read_only
                     && eff_mode != TrustMode::Guide
@@ -1770,7 +1783,28 @@ impl WinglideServer {
         }
     }
 
-    fn tool_fast_loop(&mut self, args: &Value) -> WinglideResult<Value> {
+    #[cfg(windows)]
+    pub(crate) fn with_standalone_endpoint(mut self, endpoint: ByokEndpointConfig) -> Self {
+        self.standalone_endpoint = Some(endpoint);
+        self
+    }
+
+    pub fn run_standalone_goal(&mut self, goal: &str, mode: TrustMode) -> WinglideResult<Value> {
+        self.pending_mcp_image = None;
+        let args = json!({"goal":goal, "mode":mode.as_str(), "max_steps":12});
+        self.validate_loop(&args)?;
+        let endpoint = if self.cfg.dry_run {
+            None
+        } else if let Some(endpoint) = &self.standalone_endpoint {
+            Some(endpoint.clone())
+        } else {
+            Some(ByokEndpointConfig::standalone_endpoint()?.ok_or_else(||
+                WinglideError::VisionError("No BYOK or local Ollama model available".into()))?)
+        };
+        self.tool_fast_loop(&args, endpoint)
+    }
+
+    fn validate_loop<'a>(&self, args: &'a Value) -> WinglideResult<(&'a str, TrustMode)> {
         let goal = args
             .get("goal")
             .and_then(Value::as_str)
@@ -1778,6 +1812,12 @@ impl WinglideServer {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| WinglideError::InvalidArgument("winglide_fast_loop requires 'goal'".into()))?;
         let mode = self.effective_trust_mode(args)?;
+        if mode != TrustMode::Guide { self.ensure_live_hooks_ready()?; }
+        Ok((goal, mode))
+    }
+
+    fn tool_fast_loop(&mut self, args: &Value, resolved_endpoint: Option<ByokEndpointConfig>) -> WinglideResult<Value> {
+        let (goal, mode) = self.validate_loop(args)?;
         let max_steps = args
             .get("max_steps")
             .and_then(Value::as_u64)
@@ -1798,7 +1838,10 @@ impl WinglideServer {
             }));
         }
 
-        let byok = ByokEndpointConfig::from_env(provider_ov, model_ov, strong_ov)?;
+        let byok = match resolved_endpoint {
+            Some(endpoint) => endpoint,
+            None => ByokEndpointConfig::from_env(provider_ov, model_ov, strong_ov)?,
+        };
         let steer = SteerChannel::start_ephemeral(Some(Arc::clone(&self.arbiter)), self.cfg.dry_run);
         let mut session = FastMicroEpochSession::new(goal, self.active_target_hwnd()?);
         let mut trace: Vec<Value> = Vec::new();
@@ -2090,6 +2133,7 @@ impl WinglideServer {
             "bound_window": self.bound_window,
             "human_active": self.arbiter.is_human_active(),
             "hard_stopped": self.arbiter.is_hard_stopped(),
+            "hooks_active": self.arbiter.hooks_active(),
             "arbiter_generation": self.arbiter.generation(),
             "overlay": self.overlay.status(),
             "byok": byok_ready,
@@ -2328,6 +2372,16 @@ pub fn is_likely_high_risk_label(label: &str) -> bool {
     KEYWORDS.iter().any(|k| low.contains(k))
 }
 
+fn pipeline_snapshot_args(pipeline: &Value, step: &Value) -> Value {
+    let mut snapshot = step.clone();
+    if snapshot.get("save_image").is_none_or(Value::is_null) {
+        if let Some(value) = pipeline.get("save_image").filter(|v| !v.is_null()) {
+            snapshot["save_image"] = value.clone();
+        }
+    }
+    snapshot
+}
+
 fn capture_requested(args: &Value, preference: Option<&str>) -> WinglideResult<bool> {
     match args.get("save_image") {
         Some(Value::Bool(b)) => Ok(*b),
@@ -2468,7 +2522,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "winglide_overlay",
-            "description": "Draw capture-invisible (`WDA_EXCLUDEFROMCAPTURE`) anti-aliased glowing Coach shapes (`circle`, `rect`, `arrow`, `callout`) with collision-avoided labels, flash an action radar box, or clear the overlay.",
+            "description": "Draw anti-aliased glowing Coach shapes and radar boxes (capture exclusion requested by default).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2727,6 +2781,54 @@ mod tests {
             assert!(is_likely_high_risk_label(label));
         }
         assert!(!is_likely_high_risk_label("View"));
+    }
+
+    #[test]
+    fn pipeline_snapshot_inherits_capture_policy_without_overriding_step() {
+        let pipeline = json!({"save_image":false, "steps":[{"op":"snapshot"}]});
+        let step = &pipeline["steps"][0];
+        let inherited = pipeline_snapshot_args(&pipeline, step);
+        assert_eq!(inherited["save_image"], false);
+        assert!(!capture_requested(&inherited, Some("1")).unwrap());
+        let explicit = pipeline_snapshot_args(&pipeline, &json!({"op":"snapshot","save_image":true}));
+        assert!(capture_requested(&explicit, None).unwrap());
+        assert!(capture_requested(&pipeline_snapshot_args(&json!({}), step), Some("1")).unwrap());
+        let null = pipeline_snapshot_args(&pipeline, &json!({"op":"snapshot","save_image":null}));
+        assert_eq!(null["save_image"], false);
+        assert!(!capture_requested(&null, Some("1")).unwrap());
+        let invalid = pipeline_snapshot_args(&pipeline, &json!({"op":"snapshot","save_image":"invalid"}));
+        assert!(capture_requested(&invalid, Some("1")).is_err());
+    }
+
+    #[test]
+    fn live_mutations_fail_closed_without_hooks() {
+        let mut srv = dry_server(false, TrustMode::Review);
+        assert!(!srv.arbiter().hooks_active());
+        assert!(srv.ensure_live_hooks_ready().is_ok());
+        assert_eq!(srv.tool_status().unwrap()["hooks_active"], false);
+        srv.cfg.dry_run = false;
+        for result in [
+            srv.ensure_live_hooks_ready().map(|_| Value::Null),
+            srv.tool_click(&json!({"menu_path":["File"]})),
+            srv.tool_type(&json!({"text":"Inspect"})),
+            srv.tool_scroll_hotkey(&json!({"hotkey":"ctrl+c"})),
+            srv.tool_run_script(&json!({"script":"let value = 1;"})),
+            srv.dispatch_tool("winglide_fast_loop", &json!({"goal":"Inspect"})),
+        ] {
+            assert!(matches!(&result, Err(WinglideError::PlatformError(message))
+                if message == "Emergency-stop and human-yield hooks failed to initialize; refusing live mutating action."), "{result:?}");
+        }
+    }
+
+    #[test]
+    fn standalone_goal_reuses_fast_loop_and_trust_ceiling() {
+        let mut srv = dry_server(false, TrustMode::Review);
+        let out = srv.run_standalone_goal("Inspect the current window", TrustMode::Review).unwrap();
+        assert_eq!(out["status"], "dry_run_ready");
+        assert_eq!(out["mode"], "review");
+        assert_eq!(out["steps"], 0);
+        assert!(srv.run_standalone_goal("", TrustMode::Review).is_err());
+        assert!(srv.run_standalone_goal("Inspect", TrustMode::Auto).is_err());
     }
 
     #[test]

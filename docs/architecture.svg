@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640"
      role="img" aria-labelledby="title desc" font-family="Segoe UI Variable, Segoe UI, system-ui, sans-serif">
   <title id="title">How WinGlide works</title>
-  <desc id="desc">Screen crops and UI Automation controls, together with voice steering, feed one MCP connection. Safety approval and immediate user control complete the feedback loop.</desc>
+  <desc id="desc">Hold Alt+Q to talk or tap to lock. Windows Speech provides offline transcription. Voice steers active MCP loops first, then routes standalone tasks through the selected Brain. Safety approval and user control protect live automation.</desc>
   <defs>
     <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#EEF5FE"/>
@@ -33,7 +33,7 @@
 
   <rect width="1280" height="640" fill="url(#bg)"/>
   <text x="40" y="61" fill="#0F172A" font-size="38" font-weight="700" letter-spacing="-0.8">How WinGlide works</text>
-  <text x="40" y="96" fill="#475569" font-size="17">Official Windows UI Automation and DXGI dirty-rect crops — fast, local, and hands-off.</text>
+  <text x="40" y="96" fill="#475569" font-size="17">WinGlide v0.1.4 · Windows UI Automation, DXGI dirty-rect crops and standalone voice control.</text>
 
   <!-- Connections and feedback loop -->
   <g fill="none" stroke="#3B82F6" stroke-width="2" stroke-linecap="round" marker-end="url(#blueArrow)">
@@ -69,17 +69,18 @@
     <circle cx="80" cy="388" r="20" fill="url(#pearl)" stroke="#DDD6FE"/>
     <path class="icon" stroke="#6366F1" d="M69 385 V391 M74 381 V395 M80 377 V399 M86 381 V395 M91 385 V391"/>
     <text class="heading" x="112" y="395">Voice &amp; Steer Orb</text>
-    <text class="body" x="63" y="436">
-      <tspan x="63">Tap Alt+Q to speak. Tap again to send.</tspan>
-      <tspan x="63" dy="23">Pearl frosted glass, local Whisper</tspan>
-      <tspan x="63" dy="23">or cloud STT.</tspan>
+    <text class="body" x="63" y="427">
+      <tspan x="63">Hold Alt+Q · quick tap locks</tspan>
+      <tspan x="63" dy="21">Offline Windows Speech fallback</tspan>
+      <tspan x="63" dy="21">Steer first · otherwise run a task</tspan>
     </text>
   </g>
 
   <g id="mcp">
     <rect class="card" x="424" y="144" width="432" height="384" rx="18"/>
-    <text x="448" y="191" fill="#0F172A" font-size="26" font-weight="700" letter-spacing="-0.6">Any Model · One MCP</text>
-    <text class="body" x="448" y="224">Claude, Codex, Cursor, VS Code, or local Ollama.</text>
+    <text x="448" y="191" fill="#0F172A" font-size="26" font-weight="700">MCP + Standalone Brain</text>
+    <text x="448" y="219" fill="#475569" font-size="14">Brain ▸ Auto · BYOK &amp; Ollama · Codex CLI</text>
+    <text x="448" y="241" fill="#475569" font-size="14">Claude Code · Steer Only</text>
 
     <rect x="448" y="268" width="384" height="236" rx="12" fill="#0F172A"/>
     <text x="466" y="294" fill="#94A3B8" font-family="'Cascadia Mono', Consolas, monospace" font-size="11.5" font-weight="600">winglide --stdio</text>
@@ -140,7 +141,7 @@
       <tspan x="924" dy="21">pending takeover.</tspan>
     </text>
     <text x="924" y="496" fill="#64748B" font-size="12.5">
-      <tspan x="924">3.84 MiB single Rust .exe · Zero telemetry</tspan>
+      <tspan x="924">Native Rust · No bundled telemetry</tspan>
       <tspan x="924" dy="17">· MIT / Apache-2.0</tspan>
     </text>
   </g>

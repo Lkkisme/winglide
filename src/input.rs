@@ -375,6 +375,13 @@ impl InputArbiter {
         self.ensure_not_interrupted(start_gen)
     }
 
+    pub fn hooks_active(&self) -> bool {
+        #[cfg(windows)]
+        { self.hooks_started.load(Ordering::Acquire) && win_hooks::hook_thread_live() }
+        #[cfg(not(windows))]
+        { false }
+    }
+
     /// Start background Win32 low-level keyboard/mouse hooks (`WH_KEYBOARD_LL` + `WH_MOUSE_LL`)
     /// once per arbiter instance, synchronizing on hook installation before setting `hooks_started`.
     /// Safe no-op in dry-run or non-Windows builds.
@@ -415,6 +422,10 @@ mod win_hooks {
 
     static SUBSCRIBERS: Mutex<Vec<Weak<InputArbiter>>> = Mutex::new(Vec::new());
     static HOOK_THREAD_LIVE: AtomicBool = AtomicBool::new(false);
+
+    pub(super) fn hook_thread_live() -> bool {
+        HOOK_THREAD_LIVE.load(Ordering::Acquire)
+    }
     static HOOK_THREAD_LOCK: Mutex<()> = Mutex::new(());
 
     unsafe extern "system" fn kb_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {

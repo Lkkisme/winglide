@@ -2,7 +2,7 @@
   "manifest_version": "0.2",
   "name": "winglide",
   "display_name": "WinGlide — Native Windows Desktop Agent",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Windows desktop automation MCP server with UI Automation, visual guidance, background capture, and optional voice steering.",
   "author": {
     "name": "Lkkisme",
@@ -33,7 +33,7 @@
     { "name": "winglide_scroll_hotkey", "description": "Scroll via UIA ScrollPattern or send keyboard shortcuts." },
     { "name": "winglide_wait_change", "description": "Wait for DXGI dirty-rect or background frame pixel changes." },
     { "name": "winglide_pipeline", "description": "Run multi-step desktop sequences in a single MCP request." },
-    { "name": "winglide_overlay", "description": "Draw capture-invisible anti-aliased glowing Coach shapes and radar boxes." },
+    { "name": "winglide_overlay", "description": "Draw anti-aliased glowing Coach shapes and radar boxes (capture exclusion requested by default)." },
     { "name": "winglide_run_script", "description": "Execute zero-net/zero-fs Rhai desktop recipes with LoopGuard and APP.md playbooks." },
     { "name": "winglide_fast_loop", "description": "Run closed-loop visual desktop automation via BYOK API or local Ollama." },
     { "name": "winglide_status", "description": "Inspect trust mode, bound window, human-yield, and Double-Esc emergency-stop state." }

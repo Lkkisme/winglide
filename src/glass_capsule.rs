@@ -8,8 +8,8 @@
 //!   for native backdrop sampling when supported; otherwise uses the palette fallback.
 //! - Prefers integrated low-power GPU (`DXGI_GPU_PREFERENCE_MINIMUM_POWER`, WARP fallback) so
 //!   laptop discrete GPUs stay asleep; sleeps on `GetMessageW` at `0.000%` CPU when idle.
-//! - Zero `WH_KEYBOARD_LL` hooks: idle uses official `RegisterHotKey` only; bare `Esc` is
-//!   dynamically registered strictly while active (`Listening`/`Gliding`) and unregistered on idle.
+//! - Recording uses RegisterHotKey, active-only chord checks and Esc during capture/transcription.
+//!   Live automation separately requires emergency-stop and human-yield hooks.
 //! - Respects `WDA_EXCLUDEFROMCAPTURE` by default (`--demo-visible-in-capture` opt-in for demos).
 
 use crate::overlay::is_demo_visible_in_capture;
@@ -57,10 +57,24 @@ impl GlassThemePreference {
 }
 
 #[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum OrbBrainPreference {
+    #[default]
+    Auto,
+    FastLoop,
+    CodexCli,
+    ClaudeCli,
+    SteerOnly,
+}
+
+#[cfg(any(windows, test))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct OrbPrefs {
     mic_device_id: Option<String>,
     theme: Option<String>,
+    #[serde(default)]
+    brain: OrbBrainPreference,
 }
 
 #[cfg(any(windows, test))]
@@ -308,10 +322,11 @@ pub enum CapsuleVisualState {
         loudness: f32,
         dead_mic_warn: bool,
     },
-    /// Processing pill (`188 × 38`, Esc cancels).
+    /// Transcription or standalone execution.
     Gliding {
         label: String,
         pulse: f32,
+        cancellable: bool,
     },
     /// Brief subtle confirmation pill (`268 × 38`, e.g. `Human priority` or `Sent`).
     Notice { label: String },
@@ -323,8 +338,7 @@ impl CapsuleVisualState {
         match self {
             Self::IdleDot => (44.0, 20.0, 10.0),
             Self::Listening { .. } => (258.0, 42.0, 21.0),
-            Self::Gliding { .. } => (188.0, 38.0, 19.0),
-            Self::Notice { .. } => (268.0, 38.0, 19.0),
+            Self::Gliding { .. } | Self::Notice { .. } => (300.0, 38.0, 19.0),
         }
     }
 }
@@ -535,7 +549,7 @@ impl Default for GlassOrbConfig {
     }
 }
 
-/// Launch the zero-hook White Liquid Frosted Glass floating voice/steer capsule (`winglide orb`).
+/// Launch the floating voice and steering capsule (`winglide orb`).
 pub fn run_glass_orb(cfg: &GlassOrbConfig) -> WinglideResult<serde_json::Value> {
     crate::overlay::set_demo_visible_in_capture(cfg.demo_visible_in_capture);
     let (mods, vk, pretty) = parse_global_hotkey(&cfg.hotkey)
@@ -548,7 +562,7 @@ pub fn run_glass_orb(cfg: &GlassOrbConfig) -> WinglideResult<serde_json::Value> 
             "mode": "glass_orb_dry_run",
             "hotkey": pretty,
             "theme": if palette.is_light { "pearl_light" } else { "frosted_dark" },
-            "stt_provider": stt.as_ref().map(|s| s.provider.as_str()),
+            "stt_provider": stt.as_ref().map_or("windows_sapi", |s| s.provider.as_str()),
             "zero_keyboard_hooks": true,
         }));
     }
@@ -805,7 +819,7 @@ pub fn render_capsule_preview_sheet_png(out_path: &Path) -> WinglideResult<()> {
     })?;
     for row in [title, accent] { text.draw(&mut pm, PreviewText { size, ..row })?; }
     draw_preview_glass(&mut pm, [76, 468, 475, 46], 23.0, light, 18)?;
-    label(&mut pm, "WinGlide · ~3.7 MiB Rust MCP Server for Windows", [90, 468, 447, 46], 17.0, SemiBold, ink, true)?;
+    label(&mut pm, "WinGlide · Windows MCP", [90, 468, 447, 46], 17.0, SemiBold, ink, true)?;
     label(&mut pm, "Background Windows UI Automation · Visual Guide Arrows", [78, 548, 620, 34], 19.0, Regular, slate, false)?;
     label(&mut pm, "Zero Python or Electron · MIT / Apache-2.0", [78, 581, 620, 34], 19.0, Regular, slate, false)?;
 
@@ -827,17 +841,20 @@ pub fn render_capsule_preview_sheet_png(out_path: &Path) -> WinglideResult<()> {
         }
     }
     desktop_window(&mut pm, [1012.0, 334.0, 492.0, 350.0])?;
-    label(&mut pm, "Ops", [1044, 388, 145, 44], 26.0, Bold, ink, false)?;
-    panel(&mut pm, [1362.0, 395.0, 110.0, 32.0], 16.0, Rgba8(217, 249, 235, 255))?;
-    label(&mut pm, "✓  Verified", [1362, 395, 110, 32], 15.0, SemiBold, Rgba8(8, 117, 84, 255), true)?;
-    for (x, name, value, bg) in [(1044, "Completed", "128", Rgba8(237, 245, 255, 255)),
-                                (1264, "Success rate", "98.4%", Rgba8(243, 240, 255, 255))] {
-        panel(&mut pm, [x as f32, 448.0, 208.0, 78.0], 12.0, bg)?;
-        label(&mut pm, name, [x + 17, 455, 175, 24], 14.0, Medium, slate, false)?;
-        label(&mut pm, value, [x + 17, 477, 175, 39], 24.0, SemiBold, ink, false)?;
-    }
-    for (i, height) in [17.0, 23.0, 12.0, 28.0, 20.0, 33.0, 26.0, 39.0, 32.0, 43.0].into_iter().enumerate() {
-        panel(&mut pm, [1268.0 + i as f32 * 21.0, 579.0 - height, 13.0, height], 4.0, Rgba8(191, 207, 231, 205))?;
+    label(&mut pm, "Quarterly Report", [1032, 335, 300, 40], 19.0, SemiBold, ink, false)?;
+    for (i, (title, subtitle)) in [
+        ("Q4 Revenue Summary", "Finance · Updated today"),
+        ("Regional Breakdown", "Deck · Ready to export"),
+        ("Executive Appendix", "PDF · Final layout"),
+    ].into_iter().enumerate() {
+        let y = 392 + i as i32 * 60;
+        panel(&mut pm, [1040.0, y as f32, 434.0, 52.0], 10.0, Rgba8(244, 247, 252, 255))?;
+        panel(&mut pm, [1055.0, y as f32 + 14.0, 19.0, 24.0], 3.0, blue)?;
+        for dy in [21, 26, 31] {
+            panel(&mut pm, [1059.0, (y + dy) as f32, 11.0, 1.5], 0.7, Rgba8(255, 255, 255, 255))?;
+        }
+        label(&mut pm, title, [1088, y + 3, 365, 24], 16.0, SemiBold, ink, false)?;
+        label(&mut pm, subtitle, [1088, y + 26, 365, 20], 13.0, Regular, slate, false)?;
     }
     draw_coach(&mut pm)?;
     label(&mut pm, "Export PDF", [1286, 594, 179, 48], 18.0, SemiBold, blue, true)?;
@@ -1141,6 +1158,12 @@ mod win_capsule {
     use std::process::{Command, Stdio};
     use windows::Win32::System::Threading::CREATE_NO_WINDOW;
     use std::sync::{mpsc, OnceLock};
+    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+    use crate::byok_client::{ByokEndpointConfig, ByokProvider, local_only_enabled};
+    use crate::input::InputArbiter;
+    use crate::mcp_server::{ServerConfig, WinglideServer};
+    use crate::types::TrustMode;
+    use crate::voice_input::{transcribe_wav_windows_sapi, TriggerState};
     use windows::Graphics::SizeInt32;
     use std::time::{Duration, Instant};
     use windows::core::{w, Interface, HSTRING, PCWSTR};
@@ -1206,12 +1229,15 @@ mod win_capsule {
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS,
+        GetAsyncKeyState, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN,
+        VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
     };
     use windows::Win32::UI::Shell::{
         ShellExecuteW, Shell_NotifyIconW, NOTIFYICONDATAW, NIF_ICON, NIF_MESSAGE, NIF_TIP,
         NIM_ADD, NIM_DELETE, NIM_MODIFY,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
+        CheckMenuRadioItem, MF_BYCOMMAND,
         AppendMenuW, CopyIcon, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
         GetSystemMetrics, LoadIconW, LoadImageW, RegisterWindowMessageW, SetForegroundWindow,
         TrackPopupMenu, HICON, HMENU, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR,
@@ -1246,7 +1272,13 @@ mod win_capsule {
     const MENU_THEME_AUTO: usize = 20;
     const MENU_THEME_LIGHT: usize = 21;
     const MENU_THEME_DARK: usize = 22;
-    const MENU_STT_HINT: usize = 30;
+    const MENU_STT_STATUS: usize = 30;
+    const WM_APP_MENU_READY: u32 = WM_APP + 6;
+    const MENU_BRAIN_AUTO: usize = 40;
+    const MENU_BRAIN_FAST_LOOP: usize = 41;
+    const MENU_BRAIN_CODEX: usize = 42;
+    const MENU_BRAIN_CLAUDE: usize = 43;
+    const MENU_BRAIN_STEER_ONLY: usize = 44;
     const MENU_RUN_DEMO: usize = 31;
     const MENU_MIC_BASE: usize = 100;
     const MAX_MENU_MICS: usize = 24;
@@ -1607,9 +1639,9 @@ mod win_capsule {
                     let label = if *dead_mic_warn { "Mic silent?" } else { "Listening" };
                     (false, *loudness, label, Some(self.hotkey_label.as_str()))
                 }
-                CapsuleVisualState::Gliding { label, pulse } => {
+                CapsuleVisualState::Gliding { label, pulse, cancellable } => {
                     let pulse = if pulse.is_finite() { pulse.clamp(0.15, 0.45) } else { 0.15 };
-                    (false, pulse, label.as_str(), Some("Esc"))
+                    (false, pulse, label.as_str(), cancellable.then_some("Esc"))
                 }
                 CapsuleVisualState::Notice { label } => {
                     (false, 0.12, label.as_str(), None)
@@ -1900,9 +1932,19 @@ mod win_capsule {
         raw.map(str::trim).filter(|name| !name.is_empty()).unwrap_or("None detected")
     }
 
+    fn stt_label(cfg: Option<&SttConfig>) -> &'static str {
+        match cfg.map(|s| &s.provider) {
+            None | Some(SttProvider::WindowsSapi) => "Windows Speech (Offline)",
+            Some(SttProvider::Groq) => "Ready (Groq)",
+            Some(SttProvider::Gemini) => "Ready (Gemini)",
+            Some(SttProvider::OpenAiCompat) if cfg.is_some_and(|s| crate::byok_client::is_loopback_url(&s.endpoint_url)) => "Ready (Local)",
+            Some(SttProvider::OpenAiCompat) => "Ready (OpenAI)",
+        }
+    }
+
     fn tray_tooltip(pretty: &str, mic: Option<&str>, cfg: Option<&SttConfig>) -> String {
         let mic = mic_device_label(mic);
-        let stt = if cfg.is_some() { "Ready" } else { "Not set" };
+        let stt = stt_label(cfg);
         let full = format!("WinGlide Orb ({pretty}) · Mic: {mic} · STT: {stt}");
         if full.encode_utf16().count() <= 127 {
             full
@@ -2017,7 +2059,7 @@ mod win_capsule {
         Toggle,
         SelectMic(Option<String>),
         SelectTheme(GlassThemePreference),
-        ShowSttHint,
+        SelectBrain(OrbBrainPreference),
         OpenSoundSettings,
         RunDemo,
         Quit,
@@ -2030,6 +2072,7 @@ mod win_capsule {
     unsafe fn show_tray_menu(
         hwnd: HWND, pretty: &str, listening: bool, selected_mic_id: Option<&str>,
         active_theme_pref: GlassThemePreference, cfg: Option<&SttConfig>,
+        preference: OrbBrainPreference, detection: usize,
     ) -> WinglideResult<TrayMenuCommand> {
         let devices = list_capture_devices();
         let menu = PopupMenuGuard::new()?;
@@ -2069,18 +2112,30 @@ mod win_capsule {
         }
         menu.attach(theme, "Theme")?;
 
-        if let Some(cfg) = cfg {
-            let provider = match cfg.provider {
-                SttProvider::Groq => "Groq",
-                SttProvider::Gemini => "Gemini",
-                SttProvider::OpenAiCompat if crate::byok_client::is_loopback_url(&cfg.endpoint_url) => "Local",
-                SttProvider::OpenAiCompat => "OpenAI",
-            };
-            let label = format!("Voice STT: Ready ({provider})");
-            menu.append(MF_STRING | MF_GRAYED, MENU_STT_HINT, &label)?;
-        } else {
-            menu.append(MF_STRING, MENU_STT_HINT, "Voice STT: Setup…")?;
+        let brain = PopupMenuGuard::new()?;
+        let blocked = local_only();
+        let cli_status = |installed| if blocked { "Blocked · local only" } else if installed { "Installed" } else { "Not found" };
+        let fast = match detection {
+            1 => "BYOK configured", 2 => "Ollama detected", 3 => "Invalid configuration", _ => "Not detected",
+        };
+        let mut selected = MENU_BRAIN_AUTO;
+        for (id, pref, name, status) in [
+            (MENU_BRAIN_AUTO, OrbBrainPreference::Auto, "Auto", ""),
+            (MENU_BRAIN_FAST_LOOP, OrbBrainPreference::FastLoop, "BYOK && Ollama", fast),
+            (MENU_BRAIN_CODEX, OrbBrainPreference::CodexCli, "Codex CLI", cli_status(!blocked && cli_path(true).is_some())),
+            (MENU_BRAIN_CLAUDE, OrbBrainPreference::ClaudeCli, "Claude Code", cli_status(!blocked && cli_path(false).is_some())),
+            (MENU_BRAIN_STEER_ONLY, OrbBrainPreference::SteerOnly, "Steer Only", ""),
+        ] {
+            if pref == preference { selected = id; }
+            let flags = if blocked && matches!(id, MENU_BRAIN_CODEX | MENU_BRAIN_CLAUDE) {
+                MF_STRING | MF_GRAYED
+            } else { MF_STRING };
+            brain.append(flags, id, &format!("{name}\t{status}"))?;
         }
+        CheckMenuRadioItem(brain.0, MENU_BRAIN_AUTO as u32, MENU_BRAIN_STEER_ONLY as u32, selected as u32, MF_BYCOMMAND.0)
+            .map_err(|e| WinglideError::PlatformError(format!("CheckMenuRadioItem: {e}")))?;
+        menu.attach(brain, "Brain")?;
+        menu.append(MF_STRING | MF_GRAYED, MENU_STT_STATUS, &format!("Voice STT: {}", stt_label(cfg)))?;
         menu.append(MF_STRING, MENU_RUN_DEMO, "Run 10s Visual Demo")?;
         menu.append(MF_SEPARATOR, 0, "")?;
         menu.append(MF_STRING, MENU_QUIT, "Quit WinGlide")?;
@@ -2100,7 +2155,11 @@ mod win_capsule {
             MENU_THEME_AUTO => TrayMenuCommand::SelectTheme(GlassThemePreference::Auto),
             MENU_THEME_LIGHT => TrayMenuCommand::SelectTheme(GlassThemePreference::Light),
             MENU_THEME_DARK => TrayMenuCommand::SelectTheme(GlassThemePreference::Dark),
-            MENU_STT_HINT if cfg.is_none() => TrayMenuCommand::ShowSttHint,
+            MENU_BRAIN_AUTO => TrayMenuCommand::SelectBrain(OrbBrainPreference::Auto),
+            MENU_BRAIN_FAST_LOOP => TrayMenuCommand::SelectBrain(OrbBrainPreference::FastLoop),
+            MENU_BRAIN_CODEX => TrayMenuCommand::SelectBrain(OrbBrainPreference::CodexCli),
+            MENU_BRAIN_CLAUDE => TrayMenuCommand::SelectBrain(OrbBrainPreference::ClaudeCli),
+            MENU_BRAIN_STEER_ONLY => TrayMenuCommand::SelectBrain(OrbBrainPreference::SteerOnly),
             MENU_SOUND_SETTINGS => TrayMenuCommand::OpenSoundSettings,
             MENU_RUN_DEMO => TrayMenuCommand::RunDemo,
             MENU_QUIT => TrayMenuCommand::Quit,
@@ -2366,16 +2425,26 @@ mod win_capsule {
             let mut esc_registered = false;
             let mut timer_active = false;
             let mut notice_until: Option<Instant> = None;
-            let mut hint_until: Option<Instant> = None;
-            let setup_hint = CapsuleVisualState::Notice {
-                label: "Set GROQ_API_KEY / WINGLIDE_STT_URL".into(),
+            let mut opening_mic: Option<OpeningMic> = None;
+            let mut transcribing = None;
+            let mut speech_workers = SpeechWorkers(Vec::new());
+            let standalone_busy = Arc::new(AtomicBool::new(false));
+            let mut brain = BrainWorker {
+                emergency_stopped: Arc::new(AtomicBool::new(false)),
+                shutdown: Arc::new(AtomicBool::new(false)),
+                active_arbiter: Arc::new(std::sync::Mutex::new(None)),
+                worker: None,
             };
+            let (brain_tx, brain_rx) = mpsc::channel::<(u64, Result<String, String>)>();
+            let mut next_run_id = 0u64;
+            let mut active_run: Option<(u64, String)> = None;
+            let mut pending_completion = None;
             let (stt_tx, stt_rx) = mpsc::channel::<(u64, Result<RecordedAudio, String>)>();
             let mut animation_time = 0.0f32;
             let mut last_tick = Instant::now();
 
             println!(
-                "WinGlide Orb in the system tray ({pretty} toggles recording · Esc cancels · Ctrl+C exits)."
+                "WinGlide Orb in the system tray (hold {pretty} to talk · tap to lock · Esc cancels recording)."
             );
 
             let mut msg = MSG::default();
@@ -2391,7 +2460,6 @@ mod win_capsule {
                 DispatchMessageW(&msg);
                 let mut refresh_theme = msg.message == WM_APP_THEME_REFRESH;
                 let mut restart_mic = false;
-                let mut show_stt_hint = false;
                 if matches!(msg.message, WM_APP_TASKBAR_CREATED | WM_APP_TRAY_MENU) {
                     if mic.is_none() {
                         mic_name = capture_device_name_for(selected_mic_id.as_deref());
@@ -2402,8 +2470,21 @@ mod win_capsule {
                     );
                 }
                 if msg.message == WM_APP_TRAY_MENU {
+                    let target = hwnd.0 as usize;
+                    if std::thread::Builder::new().spawn(move || {
+                        let status = match ByokEndpointConfig::standalone_endpoint() {
+                            Ok(Some(cfg)) if cfg.provider == ByokProvider::Ollama => 2,
+                            Ok(Some(_)) => 1, Ok(None) => 0, Err(_) => 3,
+                        };
+                        let _ = PostMessageW(HWND(target as *mut _), WM_APP_MENU_READY, WPARAM(status), LPARAM(0));
+                    }).is_err() {
+                        let _ = PostMessageW(hwnd, WM_APP_MENU_READY, WPARAM(0), LPARAM(0));
+                    }
+                }
+                if msg.message == WM_APP_MENU_READY {
                     let command = match show_tray_menu(
-                        hwnd, pretty, mic.is_some(), selected_mic_id.as_deref(), active_theme_pref, stt_cfg.as_ref(),
+                        hwnd, pretty, trigger.state() != TriggerState::Idle, selected_mic_id.as_deref(),
+                        active_theme_pref, stt_cfg.as_ref(), prefs.brain, msg.wParam.0,
                     ) {
                         Ok(command) => command,
                         Err(e) => {
@@ -2423,7 +2504,7 @@ mod win_capsule {
                                 selected_mic_id = next_id;
                                 prefs.mic_device_id = selected_mic_id.clone();
                                 save_orb_prefs(&prefs);
-                                restart_mic = mic.is_some();
+                                restart_mic = trigger.state() != TriggerState::Idle;
                                 drop(mic.take());
                             }
                             if mic.is_none() {
@@ -2437,7 +2518,10 @@ mod win_capsule {
                             save_orb_prefs(&prefs);
                             refresh_theme = true;
                         }
-                        TrayMenuCommand::ShowSttHint => show_stt_hint = true,
+                        TrayMenuCommand::SelectBrain(next) => {
+                            prefs.brain = next;
+                            save_orb_prefs(&prefs);
+                        }
                         TrayMenuCommand::OpenSoundSettings => {
                             let result = ShellExecuteW(
                                 None, w!("open"), w!("ms-settings:sound"), None, None, SW_SHOWNORMAL,
@@ -2471,7 +2555,7 @@ mod win_capsule {
                     match tree.apply_palette(&dev, next_palette) {
                         Ok(()) => {
                             palette = next_palette;
-                            let visual_state = if hint_until.is_some() { &setup_hint } else { &state };
+                            let visual_state = &state;
                             if window_visible && !tree.paint(&dev, palette, dpi_scale, (sp_w.x, sp_h.x), visual_state, animation_time) {
                                 eprintln!("Capsule theme repaint failed");
                             }
@@ -2480,12 +2564,19 @@ mod win_capsule {
                     }
                 }
 
-                let toggle_requested = msg.message == WM_APP_TRAY_TOGGLE
-                    || (msg.message == WM_HOTKEY && msg.wParam.0 as i32 == HOTKEY_MAIN_ID);
+                let animation_tick = timer_active && msg.message == WM_TIMER && msg.wParam.0 == TIMER_ANIM_ID;
                 let cancel_requested = msg.message == WM_HOTKEY && msg.wParam.0 as i32 == HOTKEY_ESC_ID;
-                let action = if toggle_requested { trigger.on_hotkey_press() } else { TriggerAction::None };
-                let start_requested = matches!(action, TriggerAction::StartListening);
-                if start_requested || (show_stt_hint && !window_visible) {
+                let action = if msg.message == WM_APP_TRAY_TOGGLE {
+                    trigger.on_tray_toggle()
+                } else if msg.message == WM_HOTKEY && msg.wParam.0 as i32 == HOTKEY_MAIN_ID {
+                    trigger.on_hotkey_press_at(Instant::now())
+                } else if animation_tick && matches!(trigger.state(), TriggerState::PendingHoldOrTap { .. })
+                    && !hotkey_chord_down(mods, vk)
+                {
+                    trigger.on_hotkey_release_at(Instant::now())
+                } else { TriggerAction::None };
+                let start_requested = action == TriggerAction::StartListening;
+                if start_requested && !window_visible {
                     (dpi_scale, win_w_px, win_h_px) = position_capsule(
                         hwnd, &mut tree, (win_w_px, win_h_px), (max_w_dip, max_h_dip),
                     )?;
@@ -2499,131 +2590,170 @@ mod win_capsule {
                         return Err(WinglideError::PlatformError("Initial capsule paint failed".into()));
                     }
                 }
-                if start_requested || show_stt_hint {
-                    ensure_capsule_visible(hwnd, &mut window_visible, &mut timer_active)?;
-                }
-                if show_stt_hint {
-                    hint_until = Some(Instant::now() + Duration::from_millis(2800));
-                    last_tick = Instant::now();
-                }
-
                 if start_requested || restart_mic {
+                    ensure_capsule_visible(hwnd, &mut window_visible, &mut timer_active)?;
                     notice_until = None;
-                    hint_until = None;
+                    transcribing = None;
+                    session_id = session_id.wrapping_add(1);
                     loudness = LoudnessTracker::new();
                     watch = SignalWatch::new();
+                    state = CapsuleVisualState::Listening { loudness: 0.08, dead_mic_warn: false };
+                    if !esc_registered {
+                        esc_registered = RegisterHotKey(hwnd, HOTKEY_ESC_ID, HOT_KEY_MODIFIERS(0x4000), 0x1B).is_ok();
+                    }
+                    let id = selected_mic_id.clone();
+                    let (mic_tx, mic_rx) = mpsc::channel();
+                    let stop = Arc::new(AtomicBool::new(false));
+                    opening_mic = Some(OpeningMic { sid: session_id, rx: mic_rx, stop: Some(stop.clone()) });
+                    if let Err(e) = std::thread::Builder::new().spawn(move || {
+                        let _ = mic_tx.send(MicCaptureHandle::open_for_device(id.as_deref(), stop));
+                    }) { eprintln!("Microphone worker failed: {e}"); }
                     if start_requested {
-                        session_id = session_id.wrapping_add(1);
                         steer_pause.take();
+                        // Pipe recycling can take longer than a tap. Wait only after release.
+                        steer_pause = match std::thread::Builder::new().spawn(|| {
+                            send_steer_message_pipe(STEER_PIPE_NAME, &SteerMessage::EditingStarted).is_ok()
+                        }) {
+                            Ok(worker) => Some(SteerPause { worker: Some(worker), committed: false, active: false }),
+                            Err(e) => { eprintln!("Unable to start steering pause: {e}"); None }
+                        };
                     }
-                    match MicCaptureHandle::start_for_device(selected_mic_id.as_deref()) {
-                        Ok(handle) => {
-                            mic_name = handle.device_name().map(str::to_owned);
-                            if start_requested {
-                                steer_pause = send_steer_message_pipe(
-                                    STEER_PIPE_NAME, &SteerMessage::EditingStarted,
-                                ).ok().map(|_| SteerPause { committed: false });
-                            }
-                            mic = Some(handle);
-                            state = CapsuleVisualState::Listening {
-                                loudness: 0.08, dead_mic_warn: false,
-                            };
-                            if !esc_registered {
-                                esc_registered = RegisterHotKey(
-                                    hwnd, HOTKEY_ESC_ID, HOT_KEY_MODIFIERS(0x4000), 0x1B,
-                                ).is_ok();
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("Microphone startup failed: {e}");
-                            trigger.on_cancel();
-                            steer_pause.take();
-                            if esc_registered {
-                                let _ = UnregisterHotKey(hwnd, HOTKEY_ESC_ID);
-                                esc_registered = false;
-                            }
-                            mic_name = capture_device_name_for(selected_mic_id.as_deref());
-                            state = CapsuleVisualState::Notice { label: "Microphone unavailable".into() };
-                            notice_until = Some(Instant::now() + Duration::from_millis(1600));
-                        }
-                    }
-                    tray.update_tip(&tray_tooltip(pretty, mic_name.as_deref(), stt_cfg.as_ref()), false);
                     last_tick = Instant::now();
-                } else if matches!(action, TriggerAction::CommitAndStop) {
-                    hint_until = None;
+                } else if action == TriggerAction::CommitAndStop {
+                    opening_mic = None;
                     if let Some(handle) = mic.take() {
                         let (pcm, sr) = handle.finish();
                         let sid = session_id;
-                        let cfg_clone = stt_cfg.clone();
-                        let tx_c = stt_tx.clone();
+                        let cfg = stt_cfg.clone();
+                        let tx = stt_tx.clone();
+                        transcribing = Some(sid);
                         state = CapsuleVisualState::Gliding {
-                            label: if stt_cfg.is_some() { "Transcribing…" } else { "Checking voice…" }.into(),
-                            pulse: 0.35,
+                            label: "Transcribing…".into(), pulse: 0.35, cancellable: esc_registered,
                         };
-                        std::thread::spawn(move || {
-                            let res = process_recorded_audio(pcm, sr, cfg_clone.as_ref());
-                            let _ = tx_c.send((sid, res));
-                        });
+                        speech_workers.0.retain(|worker| !worker.is_finished());
+                        let is_local_sapi = cfg.is_none()
+                            || matches!(cfg.as_ref().map(|c| &c.provider), Some(SttProvider::WindowsSapi));
+                        match std::thread::Builder::new().spawn(move || {
+                            let res = process_recorded_audio(pcm, sr, cfg.as_ref());
+                            let _ = tx.send((sid, res));
+                        }) {
+                            Ok(worker) => {
+                                if is_local_sapi {
+                                    speech_workers.0.push(worker);
+                                }
+                            }
+                            Err(_) => { let _ = stt_tx.send((sid, Err("Speech worker unavailable".into()))); }
+                        }
+                    } else {
+                        steer_pause.take();
+                        state = CapsuleVisualState::Notice { label: "No audio captured".into() };
+                        notice_until = Some(Instant::now() + Duration::from_millis(1600));
                     }
-                } else if cancel_requested && (mic.is_some() || matches!(state, CapsuleVisualState::Gliding { .. })) {
-                    hint_until = None;
+                } else if cancel_requested && (trigger.state() != TriggerState::Idle || transcribing.is_some()) {
                     trigger.on_cancel();
+                    opening_mic = None;
                     mic.take();
+                    transcribing = None;
                     session_id = session_id.wrapping_add(1);
                     steer_pause.take();
-                    if esc_registered {
-                        let _ = UnregisterHotKey(hwnd, HOTKEY_ESC_ID);
-                        esc_registered = false;
-                    }
                     state = CapsuleVisualState::Notice { label: "Cancelled".into() };
                     notice_until = Some(Instant::now() + Duration::from_millis(1500));
                 }
 
-                // Drain completed STT worker replies guarded by monotonic `session_id`
+                if let Some(opening) = &mut opening_mic {
+                    match opening.rx.try_recv() {
+                        Err(mpsc::TryRecvError::Empty) => {}
+                        Ok(Ok(handle)) if opening.sid == session_id && trigger.state() != TriggerState::Idle => {
+                            opening.stop.take();
+                            mic_name = handle.device_name().map(str::to_owned);
+                            mic = Some(handle);
+                            opening_mic = None;
+                            tray.update_tip(&tray_tooltip(pretty, mic_name.as_deref(), stt_cfg.as_ref()), false);
+                        }
+                        _ => {
+                            opening_mic = None;
+                            trigger.on_cancel();
+                            steer_pause.take();
+                            state = CapsuleVisualState::Notice { label: "Microphone unavailable".into() };
+                            notice_until = Some(Instant::now() + Duration::from_millis(1600));
+                        }
+                    }
+                }
                 while let Ok((sid, res)) = stt_rx.try_recv() {
-                    if sid != session_id {
-                        continue;
-                    }
-                    hint_until = None;
-                    if esc_registered {
-                        let _ = UnregisterHotKey(hwnd, HOTKEY_ESC_ID);
-                        esc_registered = false;
-                    }
-                    let mut notice_ms = 1500;
+                    if transcribing != Some(sid) { continue; }
+                    transcribing = None;
                     let label = match res {
                         Ok(RecordedAudio::Transcript(text)) => {
                             let preview: String = text.chars().take(24).collect();
-                            match send_steer_message_pipe(
-                                STEER_PIPE_NAME, &SteerMessage::Committed { text: text.clone() },
-                            ) {
+                            if log_transcripts(std::env::var("WINGLIDE_LOG_TRANSCRIPTS").ok().as_deref()) {
+                                println!("[winglide orb transcript] {}", text.trim());
+                            }
+                            if let Some(pause) = &mut steer_pause { pause.wait_started(); }
+                            match send_steer_message_pipe(STEER_PIPE_NAME, &SteerMessage::Committed { text: text.clone() }) {
                                 Ok(()) => {
-                                    if let Some(pause) = &mut steer_pause {
-                                        pause.committed = true;
-                                    }
-                                    format!("Sent: {preview}")
+                                    if let Some(pause) = &mut steer_pause { pause.committed = true; }
+                                    format!("Steered: {preview}")
+                                }
+                                Err(e) if e.kind() != std::io::ErrorKind::NotFound => "Steering delivery failed".into(),
+                                Err(_) if prefs.brain == OrbBrainPreference::SteerOnly => "No active session".into(),
+                                Err(_) if active_run.is_some() || standalone_busy.compare_exchange(
+                                    false, true, Ordering::AcqRel, Ordering::Acquire).is_err() => {
+                                    "Busy · finish or cancel current task".into()
                                 }
                                 Err(_) => {
-                                    println!("[winglide orb transcript] {}", text.trim());
-                                    format!("Heard: {preview}")
+                                    steer_pause.take();
+                                    let guard = BusyGuard(standalone_busy.clone());
+                                    next_run_id = next_run_id.wrapping_add(1);
+                                    let run = next_run_id;
+                                    let tx = brain_tx.clone();
+                                    let pref = prefs.brain;
+                                    let emergency = brain.emergency_stopped.clone();
+                                    let shutdown = brain.shutdown.clone();
+                                    let active_arbiter = brain.active_arbiter.clone();
+                                    let done = preview.clone();
+                                    match std::thread::Builder::new().spawn(move || {
+                                        let _guard = guard;
+                                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                            execute_goal(&text, pref, emergency, shutdown, active_arbiter)
+                                        })).unwrap_or_else(|_| Err("Task worker failed".into()));
+                                        let _ = tx.send((run, result.map(|_| done)));
+                                    }) {
+                                        Ok(worker) => {
+                                            brain.worker = Some(worker);
+                                            state = running(&preview);
+                                            active_run = Some((run, preview));
+                                            notice_until = None;
+                                            continue;
+                                        }
+                                        Err(_) => "Could not start task".into(),
+                                    }
                                 }
                             }
                         }
                         Ok(RecordedAudio::Silence) => "No speech heard".into(),
-                        Ok(RecordedAudio::SpeechWithoutStt) => {
-                            notice_ms = 2000;
-                            "Mic OK · set STT key".into()
-                        }
-                        Err(err) => {
-                            eprintln!("Voice transcription failed: {err}");
-                            err.chars().take(44).collect()
-                        }
+                        Err(err) => err,
                     };
                     steer_pause.take();
                     state = CapsuleVisualState::Notice { label };
-                    notice_until = Some(Instant::now() + Duration::from_millis(notice_ms));
+                    notice_until = Some(Instant::now() + Duration::from_millis(2200));
                 }
-
-                if timer_active && msg.message == WM_TIMER && msg.wParam.0 == TIMER_ANIM_ID {
+                let recording = trigger.state() != TriggerState::Idle || transcribing.is_some();
+                if !recording && esc_registered {
+                    let _ = UnregisterHotKey(hwnd, HOTKEY_ESC_ID);
+                    esc_registered = false;
+                }
+                while let Ok((run, result)) = brain_rx.try_recv() {
+                    if active_run.as_ref().map(|r| r.0) != Some(run) { continue; }
+                    active_run = None;
+                    let label = match result { Ok(preview) => format!("Done: {preview}"), Err(message) => message };
+                    if recording || notice_until.is_some() {
+                        pending_completion = Some(label);
+                    } else {
+                        state = CapsuleVisualState::Notice { label };
+                        notice_until = Some(Instant::now() + Duration::from_millis(2200));
+                    }
+                }
+                if animation_tick {
                     let now = Instant::now();
                     let elapsed = now.duration_since(last_tick).as_secs_f32();
                     last_tick = now;
@@ -2640,21 +2770,18 @@ mod win_capsule {
                         *dead_mic_warn = watch.observe(handle.live_peak(), dt);
                     }
 
-                    if let Some(until) = notice_until {
-                        if Instant::now() >= until {
-                            notice_until = None;
+                    if !recording && notice_until.is_none_or(|until| now >= until) {
+                        notice_until = None;
+                        if let Some(label) = pending_completion.take() {
+                            state = CapsuleVisualState::Notice { label };
+                            notice_until = Some(now + Duration::from_millis(2200));
+                        } else if let Some((_, preview)) = &active_run {
+                            if !matches!(state, CapsuleVisualState::Gliding { .. }) { state = running(preview); }
+                        } else {
                             state = CapsuleVisualState::IdleDot;
-                            if esc_registered {
-                                let _ = UnregisterHotKey(hwnd, HOTKEY_ESC_ID);
-                                esc_registered = false;
-                            }
                         }
                     }
-
-                    if hint_until.is_some_and(|until| now >= until) {
-                        hint_until = None;
-                    }
-                    let visual_state = if hint_until.is_some() { &setup_hint } else { &state };
+                    let visual_state = &state;
                     let (tw, th, tr) = visual_state.target_geometry();
                     sp_w.set_target(tw);
                     sp_h.set_target(th);
@@ -2668,7 +2795,9 @@ mod win_capsule {
                         eprintln!("Capsule animation paint failed");
                     }
 
-                    if settled && hint_until.is_none() && matches!(state, CapsuleVisualState::IdleDot) {
+                    if settled && matches!(state, CapsuleVisualState::IdleDot) && active_run.is_none()
+                        && opening_mic.is_none() && transcribing.is_none() && pending_completion.is_none()
+                    {
                         if window_visible {
                             let _ = ShowWindow(hwnd, SW_HIDE);
                             window_visible = false;
@@ -2679,19 +2808,284 @@ mod win_capsule {
                     }
                 }
             }
+            if window_visible {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+            drop(tray);
+            drop(_hk_guard);
+            drop(opening_mic);
             drop(steer_pause);
             drop(mic);
+            drop(brain);
+            drop(speech_workers);
             Ok(serde_json::json!({ "ok": true, "status": "exited" }))
         }
     }
 
+    unsafe fn hotkey_chord_down(mods: u32, vk: u32) -> bool {
+        let down = |key: u32| GetAsyncKeyState(key as i32) as u16 & 0x8000 != 0;
+        down(vk)
+            && (mods & MOD_ALT.0 == 0 || down(VK_MENU.0 as u32))
+            && (mods & MOD_CONTROL.0 == 0 || down(VK_CONTROL.0 as u32))
+            && (mods & MOD_SHIFT.0 == 0 || down(VK_SHIFT.0 as u32))
+            && (mods & MOD_WIN.0 == 0 || down(VK_LWIN.0 as u32) || down(VK_RWIN.0 as u32))
+    }
+
+    struct OpeningMic {
+        sid: u64,
+        rx: mpsc::Receiver<WinglideResult<MicCaptureHandle>>,
+        stop: Option<Arc<AtomicBool>>,
+    }
+
+    impl Drop for OpeningMic {
+        fn drop(&mut self) {
+            if let Some(stop) = &self.stop { stop.store(true, Ordering::Release); }
+        }
+    }
+
+    struct BrainWorker {
+        emergency_stopped: Arc<AtomicBool>,
+        shutdown: Arc<AtomicBool>,
+        active_arbiter: Arc<std::sync::Mutex<Option<Arc<InputArbiter>>>>,
+        worker: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Drop for BrainWorker {
+        fn drop(&mut self) {
+            self.shutdown.store(true, Ordering::Release);
+            if let Ok(mut slot) = self.active_arbiter.lock() {
+                if let Some(arbiter) = slot.take() {
+                    arbiter.latch_hard_stop();
+                }
+            }
+            if let Some(worker) = self.worker.take() {
+                if worker.join().is_err() { eprintln!("Task worker failed"); }
+            }
+        }
+    }
+
+    struct ActiveArbiterGuard {
+        arbiter: Arc<InputArbiter>,
+        emergency_stopped: Arc<AtomicBool>,
+        shutdown: Arc<AtomicBool>,
+        slot: Arc<std::sync::Mutex<Option<Arc<InputArbiter>>>>,
+    }
+
+    impl Drop for ActiveArbiterGuard {
+        fn drop(&mut self) {
+            if let Ok(mut guard) = self.slot.lock() {
+                guard.take();
+            }
+            if self.arbiter.is_hard_stopped() && !self.shutdown.load(Ordering::Acquire) {
+                self.emergency_stopped.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    struct BusyGuard(Arc<AtomicBool>);
+    impl Drop for BusyGuard {
+        fn drop(&mut self) { self.0.store(false, Ordering::Release); }
+    }
+
+    struct SpeechWorkers(Vec<std::thread::JoinHandle<()>>);
+    impl Drop for SpeechWorkers {
+        fn drop(&mut self) {
+            for worker in self.0.drain(..) {
+                if worker.join().is_err() { eprintln!("Speech worker failed"); }
+            }
+        }
+    }
+
+    fn running(preview: &str) -> CapsuleVisualState {
+        CapsuleVisualState::Gliding { label: format!("Running: {preview}"), pulse: 0.4, cancellable: false }
+    }
+
+    fn local_only() -> bool {
+        local_only_enabled(std::env::var("WINGLIDE_LOCAL_ONLY").ok().as_deref())
+    }
+
+    fn cli_path(codex: bool) -> Option<std::path::PathBuf> {
+        let path = std::env::var_os("PATH")?;
+        let names: &[&str] = if codex { &["codex.exe", "codex.cmd"] } else { &["claude.exe"] };
+        names.iter().find_map(|name| std::env::split_paths(&path)
+            .filter(|p| p.is_absolute()).map(|p| p.join(name)).find(|p| p.is_file()))
+    }
+
+    fn run_cli(
+        exe: &Path, args: &[&str], limit: Duration, arbiter: &InputArbiter, shutdown: &AtomicBool,
+    ) -> Result<bool, String> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::{Foundation::HANDLE, System::JobObjects::*};
+        if local_only() || arbiter.is_hard_stopped() || shutdown.load(Ordering::Acquire) {
+            return Err("CLI execution disabled".into());
+        }
+        let deadline = Instant::now() + limit;
+        let batch = exe.extension().is_some_and(|s| s.eq_ignore_ascii_case("cmd"));
+        if batch && args.iter().any(|arg| arg.contains(['\r', '\n', '"', '%', '!', '^', '&', '|', '<', '>', '(', ')'])) {
+            return Err("Unsafe batch argument · use codex.exe".into());
+        }
+        // Omit JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE so normal CLI exit keeps user-requested GUI apps alive,
+        // while timeout / emergency stop / shutdown still terminates the entire CLI process tree explicitly.
+        let job = unsafe {
+            windows::core::Owned::new(CreateJobObjectW(None, None).map_err(|_| "Cannot create CLI job")?)
+        };
+        let mut command = Command::new(exe);
+        for key in ["WINGLIDE_API_KEY", "WINGLIDE_STT_API_KEY", "OPENAI_API_KEY", "GROQ_API_KEY", "ANTHROPIC_API_KEY",
+                    "ANTHROPIC_AUTH_TOKEN", "GEMINI_API_KEY", "CODEX_API_KEY"] {
+            command.env_remove(key);
+        }
+        let mut child = command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW.0).spawn().map_err(|_| "CLI launch failed")?;
+        let error = if unsafe { AssignProcessToJobObject(*job, HANDLE(child.as_raw_handle())) }.is_err() {
+            "CLI job assignment failed"
+        } else {
+            loop {
+                if arbiter.is_hard_stopped() || shutdown.load(Ordering::Acquire) { break "Emergency stop"; }
+                match child.try_wait() {
+                    Ok(Some(status)) => return Ok(status.success()),
+                    Ok(None) => {}
+                    Err(_) => break "CLI wait failed",
+                }
+                if Instant::now() >= deadline { break "CLI timed out"; }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        unsafe { let _ = TerminateJobObject(*job, 1); }
+        drop(job);
+        let _ = child.kill();
+        child.wait().map_err(|_| "CLI cleanup failed")?;
+        Err(error.into())
+    }
+
+    enum ResolvedBrain {
+        FastLoop(ByokEndpointConfig),
+        Codex(std::path::PathBuf),
+        Claude(std::path::PathBuf),
+    }
+
+    fn resolve_brain(
+        pref: OrbBrainPreference, blocked: bool, arbiter: &InputArbiter, shutdown: &AtomicBool,
+    ) -> Result<ResolvedBrain, String> {
+        use OrbBrainPreference::*;
+        if matches!(pref, Auto | FastLoop) {
+            if let Some(endpoint) = ByokEndpointConfig::standalone_endpoint().map_err(|_| "Invalid BYOK configuration")? {
+                return Ok(ResolvedBrain::FastLoop(endpoint));
+            }
+            if pref == FastLoop { return Err("No BYOK or Ollama model".into()); }
+        }
+        if blocked { return Err("Local only · CLI blocked · configure local model".into()); }
+        for (kind, status) in [(CodexCli, ["login", "status"]), (ClaudeCli, ["auth", "status"])] {
+            if pref != Auto && pref != kind { continue; }
+            let Some(path) = cli_path(kind == CodexCli) else { continue };
+            match run_cli(&path, &status, Duration::from_secs(5), arbiter, shutdown) {
+                Ok(true) => return Ok(if kind == CodexCli { ResolvedBrain::Codex(path) } else { ResolvedBrain::Claude(path) }),
+                Err(e) if pref != Auto => return Err(e),
+                Ok(false) if pref != Auto => return Err("CLI login required".into()),
+                _ => continue,
+            }
+        }
+        Err("No brain · start Ollama, set API key, or install Codex/Claude".into())
+    }
+
+    fn loop_outcome(value: &serde_json::Value) -> Result<(), String> {
+        let message = match value["status"].as_str() {
+            Some("done") if value["ok"] == true => return Ok(()),
+            Some("human_gate") => "Human input required",
+            Some("max_steps_reached") => "Step limit reached",
+            Some("escalated_to_caller") => "Additional assistance required",
+            Some("hard_stopped_double_esc") => "Emergency stop",
+            Some("steer_edit_timeout_or_stopped") => "Steering timed out or stopped",
+            _ => "Task failed",
+        };
+        Err(message.into())
+    }
+
+    fn execute_goal(
+        text: &str,
+        pref: OrbBrainPreference,
+        emergency_stopped: Arc<AtomicBool>,
+        shutdown: Arc<AtomicBool>,
+        active_arbiter: Arc<std::sync::Mutex<Option<Arc<InputArbiter>>>>,
+    ) -> Result<(), String> {
+        if emergency_stopped.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire) {
+            return Err("Emergency stop".into());
+        }
+        let arbiter = Arc::new(InputArbiter::new());
+        if let Ok(mut slot) = active_arbiter.lock() {
+            *slot = Some(arbiter.clone());
+        }
+        let _active_guard = ActiveArbiterGuard {
+            arbiter: arbiter.clone(),
+            emergency_stopped: emergency_stopped.clone(),
+            shutdown: shutdown.clone(),
+            slot: active_arbiter,
+        };
+        if shutdown.load(Ordering::Acquire) {
+            return Err("Emergency stop".into());
+        }
+        let brain = resolve_brain(pref, local_only(), &arbiter, &shutdown)?;
+        if arbiter.is_hard_stopped() || shutdown.load(Ordering::Acquire) {
+            return Err("Emergency stop".into());
+        }
+        let prompt = format!(
+            "Fulfill this Windows desktop request using your configured WinGlide MCP tools when available. \
+             Respect confirmations and safety controls. Keep the response concise. Request: {text}"
+        );
+        let limit = Duration::from_secs(300);
+        let success = match brain {
+            ResolvedBrain::FastLoop(endpoint) => {
+                let cfg = ServerConfig { trust_mode: TrustMode::Review, ..Default::default() };
+                let mut server = WinglideServer::with_arbiter(cfg, arbiter).with_standalone_endpoint(endpoint);
+                let result = server.run_standalone_goal(text, TrustMode::Review).map_err(|_| "Fast loop failed")?;
+                return loop_outcome(&result);
+            }
+            ResolvedBrain::Codex(path) => {
+                arbiter.start_hooks(false);
+                run_cli(&path, &["exec", "--ephemeral", "--skip-git-repo-check", &prompt], limit, &arbiter, &shutdown)?
+            }
+            ResolvedBrain::Claude(path) => {
+                arbiter.start_hooks(false);
+                run_cli(&path, &["-p", &prompt], limit, &arbiter, &shutdown)?
+            }
+        };
+        if success { Ok(()) } else { Err("CLI exited unsuccessfully".into()) }
+    }
+
+    fn log_transcripts(value: Option<&str>) -> bool { value == Some("1") }
+
+    #[test]
+    fn standalone_goal_policy() {
+        use serde_json::json;
+        let shutdown = AtomicBool::new(false);
+        for pref in [OrbBrainPreference::CodexCli, OrbBrainPreference::ClaudeCli] {
+            assert!(resolve_brain(pref, true, &InputArbiter::new(), &shutdown).is_err());
+        }
+        assert!(loop_outcome(&json!({"ok":true,"status":"done"})).is_ok());
+        for status in ["human_gate", "max_steps_reached", "escalated_to_caller", "hard_stopped_double_esc", "steer_edit_timeout_or_stopped", ""] {
+            assert!(loop_outcome(&json!({"ok":true,"status":status})).is_err());
+        }
+        assert!(loop_outcome(&json!({"ok":false,"status":"done"})).is_err());
+        assert!(!log_transcripts(None) && !log_transcripts(Some("true")) && log_transcripts(Some("1")));
+    }
+
     struct SteerPause {
+        worker: Option<std::thread::JoinHandle<bool>>,
+        active: bool,
         committed: bool,
+    }
+
+    impl SteerPause {
+        fn wait_started(&mut self) {
+            if let Some(worker) = self.worker.take() {
+                self.active = worker.join().unwrap_or(false);
+            }
+        }
     }
 
     impl Drop for SteerPause {
         fn drop(&mut self) {
-            if !self.committed {
+            self.wait_started();
+            if self.active && !self.committed {
                 if let Err(e) = send_steer_message_pipe(STEER_PIPE_NAME, &SteerMessage::EditingCancelled) {
                     eprintln!("Unable to cancel steering edit: {e}");
                 }
@@ -2701,7 +3095,6 @@ mod win_capsule {
 
     enum RecordedAudio {
         Silence,
-        SpeechWithoutStt,
         Transcript(String),
     }
 
@@ -2714,18 +3107,19 @@ mod win_capsule {
         let Some(trimmed) = trim_silence_p10(&mono16) else {
             return Ok(RecordedAudio::Silence);
         };
-        let Some(cfg) = stt_cfg else {
-            return Ok(RecordedAudio::SpeechWithoutStt);
-        };
         let wav = encode_wav_pcm16_mono(&trimmed, TARGET_STT_SAMPLE_RATE);
-        let text = transcribe_wav_bytes(cfg, &wav).map_err(|e| match e {
-            WinglideError::IoError(_) => format!("{} STT request failed", cfg.provider.as_str()),
-            _ => e.to_string(),
-        })?;
+        let text = match stt_cfg {
+            Some(cfg) => transcribe_wav_bytes(cfg, &wav).map_err(|e| match e {
+                WinglideError::IoError(_) => format!("{} STT request failed", cfg.provider.as_str()),
+                WinglideError::PlatformError(message) if cfg.provider == SttProvider::WindowsSapi => message,
+                other => other.to_string(),
+            })?,
+            None => transcribe_wav_windows_sapi(&wav)?,
+        };
         if text.trim().is_empty() {
             Ok(RecordedAudio::Silence)
         } else {
-            Ok(RecordedAudio::Transcript(text))
+            Ok(RecordedAudio::Transcript(text.trim().to_owned()))
         }
     }
 }
@@ -2762,8 +3156,20 @@ mod tests {
     fn orb_preferences_round_trip_empty_and_populated() {
         let empty = OrbPrefs::default();
         assert_eq!(serde_json::from_str::<OrbPrefs>("{}").unwrap(), empty);
+        use OrbBrainPreference::*;
+        let legacy: OrbPrefs = serde_json::from_str(r#"{"mic_device_id":"mic","theme":"dark"}"#).unwrap();
+        assert_eq!(legacy.brain, Auto);
+        assert_eq!(legacy.mic_device_id.as_deref(), Some("mic"));
+        assert_eq!(legacy.theme.as_deref(), Some("dark"));
+        for (brain, name) in [(Auto,"auto"), (FastLoop,"fast_loop"), (CodexCli,"codex_cli"),
+            (ClaudeCli,"claude_cli"), (SteerOnly,"steer_only")] {
+            let value = serde_json::to_value(OrbPrefs { brain, ..legacy.clone() }).unwrap();
+            assert_eq!(value["brain"], name);
+            assert_eq!(serde_json::from_value::<OrbPrefs>(value).unwrap().brain, brain);
+        }
         for prefs in [empty, OrbPrefs {
             mic_device_id: Some("{capture-endpoint-α}".into()), theme: Some("dark".into()),
+            brain: OrbBrainPreference::FastLoop,
         }] {
             let encoded = serde_json::to_string(&prefs).unwrap();
             let restored: OrbPrefs = serde_json::from_str(&encoded).unwrap();
@@ -2774,9 +3180,10 @@ mod tests {
     #[test]
     fn orb_preferences_discard_only_invalid_ids() {
         for id in ["", "   ", "mic\0other"] {
-            let json = serde_json::json!({"mic_device_id": id, "theme": "light"});
+            let json = serde_json::json!({"mic_device_id": id, "theme": "light", "brain":"steer_only"});
             let prefs = serde_json::from_value::<OrbPrefs>(json).unwrap().normalized();
             assert_eq!(prefs.mic_device_id, None);
+            assert_eq!(prefs.brain, OrbBrainPreference::SteerOnly);
             assert_eq!(prefs.theme.as_deref(), Some("light"));
         }
     }
@@ -2784,7 +3191,7 @@ mod tests {
     #[test]
     fn orb_theme_precedence_preserves_explicit_cli_overrides() {
         use GlassThemePreference::{Auto, Dark, Light};
-        let saved = OrbPrefs { mic_device_id: Some("capture-id".into()), theme: Some("dark".into()) };
+        let saved = OrbPrefs { mic_device_id: Some("capture-id".into()), theme: Some("dark".into()), ..Default::default() };
         assert_eq!(initial_theme_preference(Auto, &saved), Dark);
         assert_eq!(initial_theme_preference(Light, &saved), Light);
         let invalid = OrbPrefs { theme: Some("invalid-theme".into()), ..saved };

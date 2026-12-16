@@ -96,13 +96,9 @@ impl ByokEndpointConfig {
         Self::resolve(provider_override, model_override, strong_model_override, |k| std::env::var(k).ok())
     }
 
-    fn resolve(
-        provider_override: Option<&str>,
-        model_override: Option<&str>,
-        strong_model_override: Option<&str>,
-        env: impl Fn(&str) -> Option<String>,
-    ) -> WinglideResult<Self> {
-        let env_non_empty = |k: &str| env(k).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+    fn select_provider(
+        provider_override: Option<&str>, env_non_empty: impl Fn(&str) -> Option<String>,
+    ) -> WinglideResult<Option<ByokProvider>> {
         let local_only = local_only_enabled(env_non_empty("WINGLIDE_LOCAL_ONLY").as_deref());
         let pinned = env_non_empty("WINGLIDE_PROVIDER").as_deref().map(ByokProvider::from_arg).transpose()?;
         let requested = provider_override.map(str::trim).filter(|s| !s.is_empty())
@@ -145,11 +141,35 @@ impl ByokEndpointConfig {
         {
             ByokProvider::Ollama
         } else {
-            return Err(WinglideError::VisionError(
-                "No official BYOK API key or OLLAMA_HOST configured. Set OPENAI_API_KEY (or WINGLIDE_API_KEY + WINGLIDE_BASE_URL), ANTHROPIC_API_KEY, GEMINI_API_KEY, or OLLAMA_HOST."
-                    .into(),
-            ));
+            return Ok(None);
         };
+        Ok(Some(provider))
+    }
+
+    pub(crate) fn standalone_endpoint() -> WinglideResult<Option<Self>> {
+        let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+        let provider = Self::select_provider(None, env)?;
+        if let Some(provider) = provider {
+            let cfg = Self::from_env(None, None, None)?;
+            if provider != ByokProvider::Ollama || env("WINGLIDE_OLLAMA_MODEL").is_some()
+                || env("WINGLIDE_MODEL").is_some() || !is_loopback_url(&cfg.base_url)
+            {
+                return Ok(Some(cfg));
+            }
+        }
+        probe_local_ollama_model(400).map(|model| Self::from_env(Some("ollama"), Some(&model), None)).transpose()
+    }
+
+    fn resolve(
+        provider_override: Option<&str>, model_override: Option<&str>, strong_model_override: Option<&str>,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> WinglideResult<Self> {
+        let env_non_empty = |k: &str| env(k).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+        let local_only = local_only_enabled(env_non_empty("WINGLIDE_LOCAL_ONLY").as_deref());
+        let base = env_non_empty("WINGLIDE_BASE_URL");
+        let provider = Self::select_provider(provider_override, env_non_empty)?.ok_or_else(|| WinglideError::VisionError(
+            "No official BYOK API key or OLLAMA_HOST configured. Set OPENAI_API_KEY (or WINGLIDE_API_KEY + WINGLIDE_BASE_URL), ANTHROPIC_API_KEY, GEMINI_API_KEY, or OLLAMA_HOST.".into(),
+        ))?;
 
         let strong_model = strong_model_override
             .map(str::trim)
@@ -198,9 +218,9 @@ impl ByokEndpointConfig {
                 })
             }
             ByokProvider::Ollama => {
-                let host = env_non_empty("OLLAMA_HOST")
-                    .unwrap_or_else(|| "http://127.0.0.1:11434".to_string());
-                let base_url = normalize_openai_chat_url(&host);
+                let host = ollama_host(env_non_empty("OLLAMA_HOST").as_deref())
+                    .ok_or_else(|| WinglideError::VisionError("Invalid OLLAMA_HOST".into()))?;
+                let base_url = normalize_openai_chat_url(host.as_str());
                 if local_only && !is_loopback_url(&base_url) {
                     return Err(WinglideError::VisionError("WINGLIDE_LOCAL_ONLY rejects non-loopback OLLAMA_HOST".into()));
                 }
@@ -287,6 +307,51 @@ pub(crate) fn validate_gemini_model_id(model: &str) -> WinglideResult<&str> {
         )));
     }
     Ok(trimmed)
+}
+
+fn ollama_host(raw: Option<&str>) -> Option<url::Url> {
+    let raw = raw.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("http://127.0.0.1:11434");
+    let mut host = if raw.contains("://") { url::Url::parse(raw) } else {
+        url::Url::parse(&format!("http://{raw}"))
+    }.ok()?;
+    if !matches!(host.scheme(), "http" | "https") || !host.username().is_empty() || host.password().is_some() {
+        return None;
+    }
+    host.set_query(None);
+    host.set_fragment(None);
+    Some(host)
+}
+
+fn ollama_tags_url(raw: Option<&str>) -> Option<url::Url> {
+    let host = ollama_host(raw)?;
+    if !is_loopback_url(host.as_str()) { return None; }
+    host.join("/api/tags").ok()
+}
+
+fn select_ollama_model(tags: &serde_json::Value) -> Option<String> {
+    let mut first = None;
+    for entry in tags.get("models")?.as_array()? {
+        let Some(name) = entry["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) else { continue };
+        first.get_or_insert_with(|| name.to_owned());
+        let family = entry.pointer("/details/family").and_then(|v| v.as_str()).unwrap_or("");
+        if entry["capabilities"].as_array().is_some_and(|caps| caps.iter().any(|c| c == "vision"))
+            || [name, family].iter().any(|s| {
+                let id = s.to_ascii_lowercase();
+                ["vl", "llava", "minicpm", "gemma3"].iter().any(|part| id.contains(part))
+            })
+        { return Some(name.to_owned()); }
+    }
+    first
+}
+
+pub fn probe_local_ollama_model(timeout_ms: u64) -> Option<String> {
+    let url = ollama_tags_url(std::env::var("OLLAMA_HOST").ok().as_deref())?;
+    let timeout = Duration::from_millis(timeout_ms.clamp(1, 400));
+    let agent = ureq::AgentBuilder::new().try_proxy_from_env(false).redirects(0)
+        .timeout_connect(timeout).timeout_read(timeout).timeout_write(timeout).timeout(timeout).build();
+    let response = agent.get(url.as_str()).call().ok()?;
+    if !(200..300).contains(&response.status()) { return None; }
+    select_ollama_model(&response.into_json().ok()?)
 }
 
 fn normalize_openai_chat_url(raw: &str) -> String {
@@ -833,6 +898,18 @@ pub fn post_byok_fast_turn(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ollama_discovery() {
+        use serde_json::json;
+        assert_eq!(select_ollama_model(&json!({"models":[]})), None);
+        assert_eq!(select_ollama_model(&json!({"models":[{}, null, {"name":" "}, {"name":"text"}]})).as_deref(), Some("text"));
+        let tags = json!({"models":[{"name":"text"},{"name":"Qwen3-VL"}]});
+        assert_eq!(select_ollama_model(&tags).as_deref(), Some("Qwen3-VL"));
+        assert_eq!(ollama_tags_url(Some("localhost:11434/v1/chat/completions?x")).unwrap().as_str(), "http://localhost:11434/api/tags");
+        for raw in ["https://example.org", "http://user@localhost", "ftp://127.0.0.1"] {
+            assert!(ollama_tags_url(Some(raw)).is_none());
+        }
+    }
     #[test]
     fn endpoint_policy_and_credentials() {
         let resolve = |provider, vars: &[(&str, &str)]| {

@@ -71,7 +71,7 @@ WinGlide uses Windows UI Automation, `PrintWindow`, Windows Graphics Capture, DX
 | Background Gliding (`bind_bg`) | Guide Mode (`--mode guide`) | Voice Steer (`Alt+Q`) |
 | :---: | :---: | :---: |
 | <img src="docs/mode_background.gif" alt="Background Gliding — your cursor stays in main.rs while Export PDF completes in the background" width="100%" /> | <img src="docs/mode_guide.gif" alt="Guide Mode — curved glowing Coach arrow points to Export PDF with zero clicks" width="100%" /> | <img src="docs/mode_voice.gif" alt="Voice Steer Alt+Q — luminous pearl-glass capsule listens for live mid-flight course corrections" width="100%" /> |
-| Automate supported controls in the background while your mouse stays yours. | Draw curved Coach arrows and callouts only — zero clicks or state changes. | Tap `Alt+Q` to start speaking, then tap again to send a correction to an active `winglide_fast_loop` session (configured STT required). |
+| Automate supported controls in the background while your mouse stays yours. | Draw curved Coach arrows and callouts only — zero clicks or state changes. | Hold `Alt+Q` to talk or tap to lock. Steer an active loop or start a standalone task. |
 
 **Background-first control for supported UI Automation controls.**
 Bind a window (`bind_bg`) to click, scroll, navigate native menus and enter text with readback verification where supported. WinGlide uses `PrintWindow` or Windows Graphics Capture for off-screen images. Support varies across applications and controls.
@@ -84,11 +84,13 @@ Guide draws Coach arrows and callouts, requests capture exclusion through `WDA_E
 **DXGI dirty-rect 1:1 crops for 4K screens and small local models.**
 Uploading a downscaled 4K screenshot on every step wastes cloud vision tokens and blurs 10 pt labels for local `7B/8B` Ollama models. In foreground `winglide_fast_loop` runs without a bound window, WinGlide reads DXGI hardware dirty rectangles after the first step and can send a native 1:1 crop when the padded change bounds fit within one-third of the screen. Separately, `winglide_snapshot` supports optional `since_epoch` UI control diffs.
 
-**White frosted-glass voice & steer orb (`winglide orb`).**
+**Standalone Voice Orb (`winglide orb`, v0.1.4).**
 
-WinGlide runs in the bottom-right Windows system tray and keeps the floating capsule completely hidden while idle. Tap `Alt+Q` or left-click the tray icon to start recording; tap again to stop and send. Press `Esc` to cancel. Right-click the tray icon to switch microphones, inspect STT status, switch light/dark theme, run the visual demo, or quit.
+Hold `Alt+Q` to talk and release to send. A quick tap locks recording hands-free; tap again to send. Left-click the tray icon to toggle recording or press `Esc` to cancel recording or transcription. Right-click to choose a microphone, theme or brain and check speech status. The capsule hides while idle, with no recording or animation timer.
 
-The capsule shows live microphone activity and transcription availability. With configured STT, voice corrections can steer an active `winglide_fast_loop` session. Transcription supports local Whisper-compatible HTTP endpoints (`WINGLIDE_STT_URL`), Groq (`GROQ_API_KEY`), OpenAI, or Gemini. Native Windows Composition, Direct2D/DirectWrite and event-driven WASAPI provide light/dark frosted glass with no idle recording or animation timer.
+Without a configured transcription provider, WinGlide uses the installed Windows Speech recognizer offline through native SAPI 5. Set `WINGLIDE_STT_PROVIDER=windows` to force it. Whisper-compatible endpoints (`WINGLIDE_STT_URL`), Groq, OpenAI and Gemini remain available. Transcript logging to stdout requires `WINGLIDE_LOG_TRANSCRIPTS=1`.
+
+Voice first steers an active `winglide_fast_loop`. Otherwise the tray’s **Brain ▸** menu selects **Auto / BYOK & Ollama / Codex CLI / Claude Code / Steer Only**. Auto prefers the in-process Review-mode loop, discovers installed local Ollama models, then tries signed-in Codex and Claude CLIs in order. Steer Only never starts a standalone task.
 
 ---
 
@@ -126,10 +128,10 @@ cargo build --release --locked
   - **`auto`**: Permits autonomous actions subject to remaining safeguards.
   - **`--read-only`**: Blocks desktop changes. Like Guide, it leaves minimized windows minimized during snapshots.
 - **Passwords**: WinGlide refuses automated entry into detected password fields. Enter passwords manually.
-- **Input hooks**: Live `winglide --stdio` and `winglide demo` use `WH_KEYBOARD_LL` and `WH_MOUSE_LL` for human-input yield, confirmation keys and Double-`Esc` emergency stop. The agent cannot clear the stop; restart after human review. Hook keystrokes are never logged or transmitted. `orb` uses `RegisterHotKey` only; dry-run installs no hooks.
+- **Input hooks**: Live `winglide --stdio` and `winglide demo` use `WH_KEYBOARD_LL` and `WH_MOUSE_LL` for human-input yield, confirmation keys and Double-`Esc` emergency stop. The agent cannot clear the stop; restart after human review. Hook keystrokes are never logged or transmitted. Orb recording uses `RegisterHotKey` and checks release only while the chord is pending. Live in-process automation requires the same safety hooks; dry-run installs no hooks.
 - **Snapshots**: The MCP client receives images in memory by default. `save_image:true` or `WINGLIDE_SAVE_CAPTURES=1` also saves JPEGs under `%TEMP%\winglide\captures`. Explicit `save_image:false` overrides the environment.
 - **Clipboard privacy**: Transactional paste sets Windows' `ExcludeClipboardContentFromMonitorProcessing` and `CanIncludeInClipboardHistory = 0` flags and restores your previous plain-text clipboard content afterward so pasted text stays out of `Win+V` history.
-- **Standard user privileges & zero telemetry**: Runs at standard user integrity level with zero bundled analytics or background cloud traffic. See [SECURITY.md](SECURITY.md) for details.
+- **Standard user privileges & zero telemetry**: Runs at standard user integrity level with no bundled analytics or telemetry. See [SECURITY.md](SECURITY.md) for details.
 
 ---
 
@@ -144,9 +146,9 @@ $env:OLLAMA_HOST = "http://127.0.0.1:11434"
 $env:WINGLIDE_OLLAMA_MODEL = "qwen2.5vl:7b"
 ```
 
-`WINGLIDE_LOCAL_ONLY=1` restricts vision requests to loopback Ollama or a configured loopback OpenAI-compatible endpoint. Hosted vision and voice providers process requests remotely.
+`WINGLIDE_LOCAL_ONLY=1` blocks CLI execution and remote providers, restricting vision requests to loopback Ollama or a configured loopback OpenAI-compatible endpoint. Otherwise hosted STT can receive audio, and hosted vision providers can receive desktop images, UI legends and goals. CLI prompts are passed as process arguments; local CLIs use their own login and may contact their providers.
 
-The server must inherit these settings. Restart the GUI client from this shell or set its MCP server environment explicitly. Local-only voice transcription needs a separate loopback `WINGLIDE_STT_URL`. Local-only does not govern the MCP client's own data handling.
+The server must inherit these settings. Restart the GUI client from this shell or set its MCP server environment explicitly. Offline Windows Speech needs no `WINGLIDE_STT_URL`; a loopback STT endpoint is optional. Local-only does not govern the MCP client's own data handling.
 
 For cloud vision instead, remove both pins and configure `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `GEMINI_API_KEY`. Voice transcription can use Groq (`GROQ_API_KEY`), OpenAI or Gemini. See [data handling](SECURITY.md#privacy--data-handling).
 
@@ -170,7 +172,7 @@ For cloud vision instead, remove both pins and configure `OPENAI_API_KEY`, `ANTH
 
 ## App Playbooks (`APP.md`)
 
-WinGlide stores lightweight per-app notes and reusable Rhai snippets in `%LOCALAPPDATA%\winglide\playbooks\app\<exe>__<class>\APP.md` (rejecting detected tokens and email addresses in notes and scripts). See [`playbooks/examples/`](playbooks/examples/) for `Notepad`, `Calculator`, and `Excel`.
+WinGlide stores per-app notes in `%LOCALAPPDATA%\winglide\playbooks\app\<exe>__<class>\APP.md` and saved Rhai scripts alongside it in `recipes/<id>.json` (rejecting detected tokens and email addresses in notes and scripts). See [`playbooks/examples/`](playbooks/examples/) for `Notepad`, `Calculator`, and `Excel`.
 
 ## Uninstall
 
