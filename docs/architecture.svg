@@ -140,7 +140,7 @@
       <tspan x="924" dy="21">and WinGlide yields.</tspan>
     </text>
     <text x="924" y="496" fill="#64748B" font-size="12.5">
-      <tspan x="924">3.67 MiB single Rust .exe · Zero telemetry</tspan>
+      <tspan x="924">3.84 MiB single Rust .exe · Zero telemetry</tspan>
       <tspan x="924" dy="17">· MIT / Apache-2.0</tspan>
     </text>
   </g>

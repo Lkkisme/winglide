@@ -62,7 +62,7 @@ The demo opens a local Win32 window and shows the curved Coach arrow, unfocused 
 
 Add `--demo-visible-in-capture` to `demo` or `orb` to include the overlays in a recording.
 
-**Measured v0.1.2 release sizes:** `3.67 MiB` x64 / `3.31 MiB` ARM64 (single standalone binary; no Python, Node, or Electron runtime required).
+**Measured v0.1.3 release sizes:** `3.84 MiB` x64 / `3.47 MiB` ARM64 (single standalone binary; no Python, Node, or Electron runtime required).
 
 ## How it works
 
