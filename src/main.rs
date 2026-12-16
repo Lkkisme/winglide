@@ -27,7 +27,11 @@ fn print_help() {
          STARTUP:\n\
            winglide                   Interactive terminal: 10-second offline demo, then Enter to exit\n\
                                       Piped stdin: MCP server over stdin/stdout\n\
-           winglide orb               Windows system tray; tap Alt+Q to start or stop and send\n\
+           winglide orb               Hold Alt+Q to talk; quick tap locks, tap again sends\n\
+           \x20                          Esc cancels recording; offline Windows Speech fallback\n\
+           \x20                          Brain ▸ Auto / BYOK & Ollama / Codex CLI / Claude Code / Steer Only\n\
+           \x20                          Steers active loops first; otherwise runs standalone\n\
+           \x20                          WINGLIDE_LOCAL_ONLY=1 disables cloud providers and CLI execution\n\
          \n\
          FLAGS:\n\
            --stdio                    Explicitly run MCP server over stdin/stdout\n\
@@ -297,7 +301,7 @@ fn main() {
             println!("WinGlide v{SERVER_VERSION} — Windows Desktop MCP Server\n");
             println!("No MCP pipe was attached. Launching the 10-second offline visual demo.\n");
             println!("  winglide init all  — Connect your MCP clients");
-            println!("  winglide orb       — System tray voice orb (Alt+Q toggle)");
+            println!("  winglide orb       — Hold Alt+Q to talk; quick tap locks");
             println!("  winglide --stdio   — Start the MCP server\n");
             let demo_result = run_demo(false, demo_visible);
             match &demo_result {

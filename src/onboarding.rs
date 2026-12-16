@@ -660,7 +660,7 @@ mod win_demo {
         overlay.clear();
 
         // Stage 4: 900ms Amber Takeover Countdown (move mouse -> instant Emerald yield!)
-        println!("[4/4] 900ms Takeover Guard: Move your mouse during the amber countdown to cancel in <30ms!");
+        println!("[4/4] 900ms Takeover Guard: Move your mouse during the amber countdown to cancel.");
         let yielded = match TakeoverHudGuard::arm_with_countdown(
             arbiter,
             "WinGlide Sandbox",

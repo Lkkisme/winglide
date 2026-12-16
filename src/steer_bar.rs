@@ -215,21 +215,19 @@ impl Drop for SteerChannel {
     }
 }
 
-pub fn send_steer_message_pipe(pipe_name: &str, msg: &SteerMessage) -> Result<(), String> {
+pub fn send_steer_message_pipe(pipe_name: &str, msg: &SteerMessage) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         use windows::core::PCWSTR;
         use windows::Win32::System::Pipes::WaitNamedPipeW;
-        let line = serde_json::to_string(msg).map_err(|e| e.to_string())?;
+        let line = serde_json::to_string(msg).map_err(std::io::Error::other)?;
         let pipe_w: Vec<u16> = pipe_name.encode_utf16().chain(std::iter::once(0)).collect();
-        let mut last_err = String::new();
         for attempt in 0..3 {
             match std::fs::OpenOptions::new().write(true).open(pipe_name) {
                 Ok(mut f) => {
                     f.write_all(format!("{line}\n").as_bytes())
-                        .map_err(|e| format!("write steer pipe: {e}"))?;
-                    let _ = f.flush();
-                    return Ok(());
+                        .map_err(std::io::Error::other)?;
+                    return f.flush().map_err(std::io::Error::other);
                 }
                 Err(e) => {
                     // Win32 ERROR_PIPE_BUSY (231): pipe server is recycling between connections.
@@ -239,17 +237,16 @@ pub fn send_steer_message_pipe(pipe_name: &str, msg: &SteerMessage) -> Result<()
                         }
                         continue;
                     }
-                    last_err = format!("open steer pipe {pipe_name}: {e}");
-                    break;
+                    return Err(if attempt == 0 { e } else { std::io::Error::other(e) });
                 }
             }
         }
-        Err(last_err)
+        unreachable!("final open attempt cannot retry")
     }
     #[cfg(not(windows))]
     {
         let _ = (pipe_name, msg);
-        Err("Named Pipe steering requires Windows".into())
+        Err(std::io::Error::other("Named Pipe steering requires Windows"))
     }
 }
 

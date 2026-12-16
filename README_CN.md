@@ -71,7 +71,7 @@ WinGlide 支持 Windows 10/11，使用 Windows UI Automation、`PrintWindow`、W
 | 后台滑行（`bind_bg`） | 教练引导（`--mode guide`） | 语音改道（`Alt+Q`） |
 | :---: | :---: | :---: |
 | <img src="docs/mode_background.gif" alt="后台滑行模式：鼠标留在 main.rs，后台文档静默完成导出" width="100%" /> | <img src="docs/mode_guide.gif" alt="教练引导模式：蓝色发光弯箭头指向 Export PDF，只指路不误点" width="100%" /> | <img src="docs/mode_voice.gif" alt="语音改道模式：轻按 Alt+Q 开始录音，再按一次发送，珍珠白磨砂胶囊实时显示麦克风状态" width="100%" /> |
-| 优先在后台操控受支持控件，物理鼠标全程归你自由使用。 | 仅绘制弯曲教练箭头与批注气泡，阻止点击与状态修改。 | 轻按 `Alt+Q` 开始录音，再按一次发送语音纠偏指令，适用于已配置转写的 `winglide_fast_loop` 会话。 |
+| 优先在后台操控受支持控件，物理鼠标全程归你自由使用。 | 仅绘制弯曲教练箭头与批注气泡，阻止点击与状态修改。 | 按住 `Alt+Q` 说话，轻按锁定免提；可给活动会话改道或启动独立任务。 |
 
 **优先通过受支持的 UI Automation 控件在后台操作。**
 用 `bind_bg` 绑定窗口后，可对支持的控件执行点击、滚动、菜单导航和输入回读。具体支持程度因应用和控件而异。
@@ -81,13 +81,15 @@ WinGlide 支持 Windows 10/11，使用 Windows UI Automation、`PrintWindow`、W
 WinGlide 绘制箭头和说明，通过 `WDA_EXCLUDEFROMCAPTURE` 请求排除浮层捕获，同时阻止点击、按键、启动窗口和修改型脚本。
 
 **DXGI 硬件脏矩形 1:1 局部裁剪：4K 屏不再把小字糊成马赛克。**
-每步上传整张缩放 4K 截屏既浪费视觉 Token，又会让本地的 `7B/8B` Ollama 模型看不清 10 号字。在不绑定后台窗口的前台 `winglide_fast_loop` 首步之后，WinGlide 会读取显卡 DXGI 脏矩形，在屏幕变化面积不足三分之一时只把变化区域按 1:1 原生像素裁出；同时 `winglide_snapshot` 独立支持按 `since_epoch` 返回控件增量差异。
+每步上传整张缩放 4K 截屏既浪费视觉 Token，又会让本地的 `7B/8B` Ollama 模型看不清 10 号字。在不绑定后台窗口的前台 `winglide_fast_loop` 首步之后，WinGlide 会读取显卡 DXGI 脏矩形，当变化区域合并并留边后的外接矩形不超过屏幕三分之一时，可将当前帧按 1:1 原生像素裁剪；同时 `winglide_snapshot` 独立支持按 `since_epoch` 返回控件增量差异。
 
-**珍珠白液态磨砂玻璃语音光球（`winglide orb`）。**
+**独立语音光球（`winglide orb`，v0.1.4）。**
 
-WinGlide 常驻 Windows 右下角系统托盘，待机时完全隐藏悬浮胶囊，不遮挡浏览器标签页。轻按 `Alt+Q` 或左键单击托盘图标开始录音，再按或单击一次停止并发送；按 `Esc` 取消。右键单击托盘图标可切换麦克风、查看语音转写状态、切换浅色/深色主题、运行视觉演示或退出光球。
+按住 `Alt+Q` 说话，松开发送；轻按一次可锁定免提录音，再按一次发送。左键单击托盘图标也可切换录音，按 `Esc` 取消录音或转写。右键可选择麦克风、主题和执行方式，查看转写状态。待机时胶囊完全隐藏，停止录音和动画定时器。
 
-录音期间，胶囊实时显示麦克风活动和转写状态。配置语音转写后，可向正在运行的 `winglide_fast_loop` 会话发送纠偏指令。支持本机 Whisper 兼容服务（`WINGLIDE_STT_URL`）、Groq（`GROQ_API_KEY`）、OpenAI 或 Gemini。基于 Windows 原生 Composition、Direct2D/DirectWrite 与事件驱动 WASAPI，自动跟随系统浅色/深色主题，待机时停止录音和动画定时器。
+未配置转写服务时，自动通过原生 SAPI 5 使用已安装的 Windows 离线语音识别。设置 `WINGLIDE_STT_PROVIDER=windows` 可强制使用该模式，无需 API Key。也可使用 Whisper 兼容服务（`WINGLIDE_STT_URL`）、Groq、OpenAI 或 Gemini。仅设置 `WINGLIDE_LOG_TRANSCRIPTS=1` 时才向标准输出打印转写文本。
+
+语音优先向正在运行的 `winglide_fast_loop` 发送改道指令。没有活动会话时，通过托盘 **Brain ▸** 选择 Auto / BYOK & Ollama / Codex CLI / Claude Code / Steer Only。Auto 优先使用进程内 Review 模式，自动发现本地 Ollama 模型，再依次尝试已安装并登录的 Codex 和 Claude CLI。Steer Only 不会启动独立任务。
 
 ---
 
@@ -122,7 +124,7 @@ cargo build --release --locked
 
 - **信任模式**：`guide` 只引导、不操作；默认 `review` 对后台启动和识别出的高风险操作（删除、付款、导出、覆盖等）要求按 `Enter` 确认，取消或超时均不执行。`auto` 允许在其余保护措施下自主操作。`--read-only` 阻止修改桌面，与 `guide` 一样，快照时不还原最小化窗口。
 - **密码保护**：WinGlide 拒绝向识别出的密码框自动输入密码，请手动输入。
-- **输入钩子**：在线运行 `winglide --stdio` 和 `winglide demo` 使用 `WH_KEYBOARD_LL` 和 `WH_MOUSE_LL` 处理双击 `Esc` 急停、用户输入让权和确认键，不记录或上传钩子捕获的按键。代理无法解除急停，需人工检查后重启服务。`orb` 仅用 `RegisterHotKey`，`--dry-run` 不安装钩子。
+- **输入钩子**：在线运行 `winglide --stdio` 和 `winglide demo` 使用 `WH_KEYBOARD_LL` 和 `WH_MOUSE_LL` 处理双击 `Esc` 急停、用户输入让权和确认键，不记录或上传钩子捕获的按键。代理无法解除急停，需人工检查后重启服务。光球录音使用 `RegisterHotKey`，仅在等待判定长按或轻按时检查松键。进程内实时自动化同样需要安全钩子。`--dry-run` 不安装钩子。
 - **快照**：默认在内存中将图片返回给 MCP 客户端。`save_image:true` 或 `WINGLIDE_SAVE_CAPTURES=1` 可另存到 `%TEMP%\winglide\captures`；显式 `save_image:false` 优先。
 - **剪贴板隐私与零遥测**：剪贴板粘贴自动写入 Windows 隐私标记并在粘贴后恢复原有纯文本剪贴板内容，不污染 `Win+V` 历史；普通用户权限运行，零内置遥测。详见 [SECURITY.md](SECURITY.md)。
 
@@ -139,9 +141,9 @@ $env:OLLAMA_HOST = "http://127.0.0.1:11434"
 $env:WINGLIDE_OLLAMA_MODEL = "qwen2.5vl:7b"
 ```
 
-`WINGLIDE_LOCAL_ONLY=1` 将视觉请求限制为回环地址上的 Ollama 或已配置的 OpenAI 兼容服务。使用云端视觉模型或语音转写服务时，请求会在远端处理。
+`WINGLIDE_LOCAL_ONLY=1` 禁用 CLI 执行和远程服务，将视觉请求限制为回环地址上的 Ollama 或已配置的 OpenAI 兼容服务。否则，云端转写服务可接收音频，云端视觉服务可接收桌面截图、控件图例和任务目标。本地 CLI 通过进程参数接收提示词，使用自身登录凭据，可能访问各自的云端服务。
 
-请确保 MCP 服务继承以上变量：从当前终端重启图形客户端，或在客户端中显式配置服务环境。本地模式的语音转写需另设回环地址 `WINGLIDE_STT_URL`。本地限制不约束 MCP 客户端自身的数据处理。
+请确保 MCP 服务继承以上变量：从当前终端重启图形客户端，或在客户端中显式配置服务环境。Windows 离线识别无需设置 `WINGLIDE_STT_URL`，也可选用回环地址上的转写服务。本地限制不约束 MCP 客户端自身的数据处理。
 
 如改用云端视觉服务，请先取消上述两项锁定，再配置 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY` 或 `GEMINI_API_KEY`。云端语音转写支持 Groq（`GROQ_API_KEY`）、OpenAI 或 Gemini。
 
@@ -165,7 +167,7 @@ $env:WINGLIDE_OLLAMA_MODEL = "qwen2.5vl:7b"
 
 ## 应用剧本（`APP.md`）
 
-WinGlide 会将按软件沉淀的轻量操作笔记与可复用 Rhai 片段保存在 `%LOCALAPPDATA%\winglide\playbooks\app\<exe>__<class>\APP.md`（写入笔记与脚本时会拒绝包含检测到的密钥或邮箱地址的内容）。内置示例参见 [`playbooks/examples/`](playbooks/examples/)（含 `Notepad`、`Calculator` 与 `Excel`）。
+应用笔记保存在 `%LOCALAPPDATA%\winglide\playbooks\app\<exe>__<class>\APP.md`，可复用的 Rhai 脚本分别保存在同目录下的 `recipes/<id>.json`（写入笔记与脚本时会拒绝包含检测到的密钥或邮箱地址的内容）。内置示例参见 [`playbooks/examples/`](playbooks/examples/)（含 `Notepad`、`Calculator` 与 `Excel`）。
 
 ## 卸载
 
