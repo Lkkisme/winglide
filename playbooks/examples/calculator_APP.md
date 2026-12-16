@@ -1,10 +1,10 @@
 # Windows Calculator (WinUI / UWP)
 
-- **Target key**: `app/applicationframehost__applicationframewindow`
-- **Zero-focus status**: Full background UIA `InvokePattern` + event-driven WGC pixel fallback when occluded.
-- **Fastest workflow**:
-  1. Launch quietly via `winglide_windows(action="launch_bg", program="calc.exe")`.
-  2. Click digits and operators by stable `name` (`"Seven"`, `"Multiply by"`, `"Six"`, `"Equals"`) via `winglide_pipeline` in a single round-trip.
-  3. Read back result cleanly from the `CalculatorResults` control (`winglide_snapshot(query="Display is")`).
-- **Gotchas**:
-  - WinUI Calculator lives inside `ApplicationFrameHost.exe`; always match by window title `"Calculator"` rather than executable name.
+- **Typical Windows 11 target key**: `app/applicationframehost__applicationframewindow`
+- **Background support**: Accessible Calculator controls can use UIA `InvokePattern`, with WGC pixel capture when available.
+- **Workflow**:
+  1. Launch with `winglide_windows(action="launch_bg", program="calc.exe")`.
+  2. Verify the Calculator binding, explicitly bind the correct window if discovery failed, then run `winglide_snapshot()`.
+  3. Click the observed digit and operator names through `winglide_pipeline` in a single MCP request.
+  4. Read the result with `winglide_snapshot(query="Display is")`.
+- **Gotchas**: Host process, control names and localized labels may vary.

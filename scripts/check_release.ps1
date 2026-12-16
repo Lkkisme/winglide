@@ -52,7 +52,15 @@ if (-not [string]::IsNullOrWhiteSpace($BinaryPath)) {
     }
     $bytes = [System.IO.File]::ReadAllBytes($BinaryPath)
     $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
-    if ([regex]::IsMatch($ascii, '(?i)[A-Z]:\\Users\\[A-Za-z0-9._-]+\\')) {
+    $unicode = [System.Text.Encoding]::Unicode.GetString($bytes)
+    $pathPattern = '(?i)[A-Z]:\\Users\\[^\\/\x00-\x1F]+\\'
+    $foundPath = [regex]::IsMatch($ascii, $pathPattern) -or
+                 [regex]::IsMatch($unicode, $pathPattern)
+    if (-not $foundPath -and $bytes.Length -gt 1) {
+        $unalignedUnicode = [System.Text.Encoding]::Unicode.GetString($bytes, 1, $bytes.Length - 1)
+        $foundPath = [regex]::IsMatch($unalignedUnicode, $pathPattern)
+    }
+    if ($foundPath) {
         $Violations.Add("[BINARY_LOCAL_USER_PATH] embedded local user path found in $BinaryPath (pass RUSTFLAGS --remap-path-prefix)")
     }
 }

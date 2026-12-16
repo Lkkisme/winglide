@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::bg_desktop::{
-    capture_window_background, describe_window, exe_basename_stem, foreground_and_cursor,
+    capture_window_background_with_options, describe_window, exe_basename_stem, foreground_and_cursor,
     is_live_window, launch_app_background, query_process_image_path, BgActionOutcome,
     BgWindowBinding, DeliveryMode, ForegroundRestoreGuard, UiaBackgroundActor,
 };
@@ -89,6 +89,7 @@ pub struct WinglideServer {
     last_viewport: Option<(Option<u64>, Rect)>,
     last_frame: Option<(Option<u64>, image::RgbaImage)>,
     last_som_frame: Option<(Option<u64>, image::RgbaImage)>,
+    pending_mcp_image: Option<Vec<u8>>,
     capture_dir: PathBuf,
     playbooks_root: PathBuf,
 }
@@ -119,6 +120,7 @@ impl WinglideServer {
             last_viewport: None,
             last_frame: None,
             last_som_frame: None,
+            pending_mcp_image: None,
             capture_dir,
             playbooks_root,
         }
@@ -192,25 +194,19 @@ impl WinglideServer {
                 let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
                 match self.dispatch_tool(name, &args) {
                     Ok(payload) => json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": {
-                            "content": [{ "type": "text", "text": serde_json::to_string(&payload).unwrap_or_default() }],
-                            "isError": false
-                        }
+                        "jsonrpc": "2.0", "id": id,
+                        "result": { "content": self.response_content(payload), "isError": false }
                     }),
-                    Err(err) => json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": {
-                            "content": [{ "type": "text", "text": serde_json::to_string(&json!({
-                                "ok": false,
-                                "error": err.to_string(),
-                                "error_kind": error_kind(&err),
-                            })).unwrap_or_default() }],
-                            "isError": true
-                        }
-                    }),
+                    Err(err) => {
+                        self.pending_mcp_image = None;
+                        let payload = json!({
+                            "ok": false, "error": err.to_string(), "error_kind": error_kind(&err),
+                        });
+                        json!({
+                            "jsonrpc": "2.0", "id": id,
+                            "result": { "content": self.response_content(payload), "isError": true }
+                        })
+                    }
                 }
             }
             _ => json!({
@@ -223,9 +219,10 @@ impl WinglideServer {
     }
 
     pub fn dispatch_tool(&mut self, name: &str, args: &Value) -> WinglideResult<Value> {
+        self.pending_mcp_image = None;
         match name {
             "winglide_windows" => self.tool_windows(args),
-            "winglide_snapshot" => self.tool_snapshot(args),
+            "winglide_snapshot" => self.tool_snapshot(args, true),
             "winglide_click" => self.tool_click(args),
             "winglide_type" => self.tool_type(args),
             "winglide_scroll_hotkey" => self.tool_scroll_hotkey(args),
@@ -234,7 +231,7 @@ impl WinglideServer {
             "winglide_overlay" => self.tool_overlay(args),
             "winglide_run_script" => self.tool_run_script(args),
             "winglide_fast_loop" => self.tool_fast_loop(args),
-            "winglide_status" => self.tool_status(args),
+            "winglide_status" => self.tool_status(),
             other => Err(WinglideError::InvalidArgument(format!(
                 "unknown tool '{other}'"
             ))),
@@ -254,7 +251,7 @@ impl WinglideServer {
         }
         if self.arbiter.is_hard_stopped() {
             return Err(WinglideError::UserTakeoverActive(
-                "Double-Esc hardware kill switch is latched; call winglide_status(clear_hard_stop=true) after user review".into(),
+                "Double-Esc emergency stop is latched; restart the WinGlide MCP server after human review to resume".into(),
             ));
         }
         Ok(())
@@ -304,9 +301,9 @@ impl WinglideServer {
             self.cfg.dry_run,
         )?;
         if !approved {
-            return Err(WinglideError::UserTakeoverActive(format!(
-                "high-risk action '{label}' was not confirmed (Review mode fails closed)"
-            )));
+            return Err(WinglideError::UserTakeoverActive(
+                "high-risk action was not confirmed (Review mode fails closed)".into(),
+            ));
         }
         Ok(())
     }
@@ -340,15 +337,37 @@ impl WinglideServer {
         }
     }
 
-    fn write_capture_jpeg(&self, prefix: &str, img: &image::RgbaImage) -> Option<String> {
-        let _ = std::fs::create_dir_all(&self.capture_dir);
-        let bytes = ScreenCapturer::encode_jpeg_bytes(img, 84).ok()?;
-        let path = self
-            .capture_dir
-            .join(format!("{prefix}_{}_{}.jpg", std::process::id(), now_epoch_ms()));
-        std::fs::write(&path, bytes).ok()?;
-        self.prune_capture_dir();
-        Some(path.to_string_lossy().to_string())
+    fn response_content(&mut self, payload: Value) -> Vec<Value> {
+        let mut content = vec![json!({ "type": "text", "text": payload.to_string() })];
+        if let Some(jpeg) = self.pending_mcp_image.take() {
+            content.push(json!({
+                "type": "image", "mimeType": "image/jpeg",
+                "data": base64::engine::general_purpose::STANDARD.encode(jpeg),
+            }));
+        }
+        content
+    }
+
+    fn write_capture_jpeg(&self, prefix: &str, bytes: &[u8]) -> WinglideResult<String> {
+        use std::io::Write;
+        std::fs::create_dir_all(&self.capture_dir)
+            .map_err(|e| WinglideError::IoError(format!("create capture directory: {e}")))?;
+        let mut stamp = now_epoch_ms();
+        loop {
+            let path = self.capture_dir.join(format!("{prefix}_{}_{stamp}.jpg", std::process::id()));
+            let mut file = match std::fs::File::create_new(&path) {
+                Ok(file) => file,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    stamp += 1;
+                    continue;
+                }
+                Err(e) => return Err(WinglideError::IoError(format!("create capture JPEG: {e}"))),
+            };
+            file.write_all(bytes).map_err(|e| WinglideError::IoError(format!("write capture JPEG: {e}")))?;
+            drop(file);
+            self.prune_capture_dir();
+            return Ok(path.to_string_lossy().into_owned());
+        }
     }
 
     fn current_playbook_key(&self) -> Option<String> {
@@ -549,11 +568,22 @@ impl WinglideServer {
             }
             "launch_bg" => {
                 self.require_writable("launch_bg")?;
+                let mode = self.effective_trust_mode(args)?;
+                if mode == TrustMode::Guide {
+                    return Err(WinglideError::ReadOnlyBlocked("launch_bg is blocked in Guide mode".into()));
+                }
                 let program = args
                     .get("program")
                     .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
                     .ok_or_else(|| WinglideError::InvalidArgument("launch_bg requires 'program'".into()))?;
                 let prog_args = args.get("args").and_then(Value::as_str).unwrap_or("");
+                if mode == TrustMode::Review {
+                    self.check_high_risk_gate(
+                        mode, true, &format!("Launch app: {}", format!("{program} {prog_args}").trim()), None,
+                    )?;
+                }
                 let wait_ms = args
                     .get("wait_ms")
                     .and_then(Value::as_u64)
@@ -566,13 +596,17 @@ impl WinglideServer {
                         "program": program,
                     }));
                 }
+                self.require_writable("launch_bg")?;
+                self.bound_window = None;
+                self.last_tags.clear();
+                self.last_tags_hwnd = None;
+                self.last_viewport = None;
+                self.last_frame = None;
+                self.last_som_frame = None;
                 let res = launch_app_background(program, prog_args, wait_ms)?;
                 if let Some(h) = res.hwnd {
-                    if let Ok(b) = describe_window(h) {
-                        self.bound_window = Some(b);
-                        self.last_tags.clear();
-                        self.last_tags_hwnd = None;
-                        self.last_viewport = None;
+                    if let Ok(binding) = describe_window(h) {
+                        self.bound_window = Some(binding);
                     }
                 }
                 Ok(json!({
@@ -583,6 +617,9 @@ impl WinglideServer {
             }
             "focus" => {
                 self.require_writable("focus")?;
+                if self.effective_trust_mode(args)? == TrustMode::Guide {
+                    return Err(WinglideError::ReadOnlyBlocked("focus is blocked in Guide mode".into()));
+                }
                 let hwnd = args
                     .get("hwnd")
                     .and_then(Value::as_u64)
@@ -601,7 +638,9 @@ impl WinglideServer {
         }
     }
 
-    fn tool_snapshot(&mut self, args: &Value) -> WinglideResult<Value> {
+    fn tool_snapshot(&mut self, args: &Value, emit_mcp_image: bool) -> WinglideResult<Value> {
+        self.last_som_frame = None;
+        let save_image = capture_requested(args, std::env::var("WINGLIDE_SAVE_CAPTURES").ok().as_deref())?;
         let filter = SnapshotFilter::from_args(args)?;
         let legend_format = LegendFormat::from_args(args)?;
         let include_image = args
@@ -624,7 +663,8 @@ impl WinglideServer {
             };
             (Some(img), rect, mode, false)
         } else if let Some(hwnd) = target_hwnd {
-            let bg = capture_window_background(hwnd)?;
+            let allow_unminimize = !self.cfg.read_only && self.cfg.trust_mode != TrustMode::Guide;
+            let bg = capture_window_background_with_options(hwnd, allow_unminimize)?;
             (
                 bg.image,
                 bg.window_bounds,
@@ -692,6 +732,7 @@ impl WinglideServer {
                     value_preview: node.value_preview.clone(),
                     expanded: node.expanded,
                     context: None,
+                    is_password: node.is_password,
                 },
             );
         }
@@ -743,36 +784,23 @@ impl WinglideServer {
             .map(|r| r.to_legend_value(legend_format))
             .collect();
 
-        let skip_disk_write = self.cfg.dry_run
-            || args
-                .get("_skip_disk_write")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
         self.last_frame = frame_opt.as_ref().map(|img| (target_hwnd, img.clone()));
-        let som_jpg_path = if include_image {
-            if let Some(ref base) = frame_opt {
-                if let Ok((som_img, _)) =
-                    SomRenderer::render_som_overlay_in_viewport(base, &ui_elems, viewport)
-                {
-                    let path = if skip_disk_write {
-                        None
-                    } else {
-                        self.write_capture_jpeg("som", &som_img)
-                    };
-                    self.last_som_frame = Some((target_hwnd, som_img));
-                    path
-                } else {
-                    self.last_som_frame = None;
-                    None
+        let mut som_jpg_path = None;
+        if include_image {
+            if let Some(base) = frame_opt.as_ref() {
+                let (som_img, _) = SomRenderer::render_som_overlay_in_viewport(base, &ui_elems, viewport)?;
+                if !self.cfg.dry_run && (save_image || emit_mcp_image) {
+                    let jpeg = ScreenCapturer::encode_jpeg_bytes(&som_img, 84)?;
+                    if save_image {
+                        som_jpg_path = Some(self.write_capture_jpeg("som", &jpeg)?);
+                    }
+                    if emit_mcp_image {
+                        self.pending_mcp_image = Some(jpeg);
+                    }
                 }
-            } else {
-                self.last_som_frame = None;
-                None
+                self.last_som_frame = Some((target_hwnd, som_img));
             }
-        } else {
-            self.last_som_frame = None;
-            None
-        };
+        }
 
         let playbook = self
             .playbook_key_for_target(target_hwnd)
@@ -891,7 +919,7 @@ impl WinglideServer {
             let outcome = UiaBackgroundActor::bg_invoke_menu_path(hwnd, &segments)?;
             let ok = matches!(
                 outcome,
-                BgActionOutcome::Verified { .. } | BgActionOutcome::RedactedPassword { .. }
+                BgActionOutcome::Verified { .. }
             );
             return Ok(json!({ "ok": ok, "delivery": "background_uia", "outcome": outcome }));
         }
@@ -941,6 +969,11 @@ impl WinglideServer {
         }
 
         self.require_writable("click")?;
+        if target_hwnd.is_none() && delivery == DeliveryMode::Background {
+            return Err(WinglideError::InvalidArgument(
+                "delivery_mode='background' requires a bound window; call winglide_windows(action='bind_bg') first".into(),
+            ));
+        }
         self.check_high_risk_gate(mode, explicit_risk, &action_label, Some(tag.target_rect))?;
 
         if let Some(hwnd) = target_hwnd {
@@ -972,19 +1005,6 @@ impl WinglideServer {
                             "pattern_used": pattern_used,
                             "verification": verification,
                             "detail": detail,
-                            "tag_id": tag.tag_id,
-                        }));
-                    }
-                    BgActionOutcome::RedactedPassword {
-                        pattern_used,
-                        detail,
-                    } => {
-                        return Ok(json!({
-                            "ok": true,
-                            "delivery": "background_uia",
-                            "pattern_used": pattern_used,
-                            "detail": detail,
-                            "redacted_password": true,
                             "tag_id": tag.tag_id,
                         }));
                     }
@@ -1034,13 +1054,6 @@ impl WinglideServer {
                     "tag_id": tag.tag_id,
                 }));
             }
-        }
-
-        if delivery == DeliveryMode::Background {
-            return Err(WinglideError::InvalidArgument(
-                "delivery_mode='background' requires a bound window; call winglide_windows(action='bind_bg') first"
-                    .into(),
-            ));
         }
 
         let dpi = DpiTransform::from_system();
@@ -1124,6 +1137,9 @@ impl WinglideServer {
         }
 
         self.require_writable("type")?;
+        if let Some((_, ident)) = tag_opt.as_ref() {
+            crate::bg_desktop::require_non_password_target(ident.is_password)?;
+        }
         if submit_enter || explicit_risk {
             let label = tag_opt
                 .as_ref()
@@ -1172,8 +1188,7 @@ impl WinglideServer {
                             "hint": "Pass allow_foreground_fallback=true to run inside the guarded foreground flash-and-restore window",
                         }));
                     }
-                    let enter_only = reason == "bg_submit_enter_requires_foreground"
-                        || reason == "bg_password_submit_enter_requires_foreground";
+                    let enter_only = reason == "bg_submit_enter_requires_foreground";
                     let center = tag.target_center;
                     let detail = self.with_guarded_foreground_flash(hwnd, warn_ms, |inp, arb| {
                         let dpi = DpiTransform::from_system();
@@ -1209,7 +1224,7 @@ impl WinglideServer {
                 let ok = matches!(
                     outcome,
                     BgActionOutcome::Verified { read_only, .. } if read_only != Some(true)
-                ) || matches!(outcome, BgActionOutcome::RedactedPassword { .. });
+                );
                 return Ok(json!({
                     "ok": ok,
                     "delivery": "background_uia",
@@ -1222,7 +1237,7 @@ impl WinglideServer {
                     "delivery": "background_uia",
                     "needs_foreground_fallback": true,
                     "reason": "type_without_tag_on_bound_window_requires_allow_foreground_fallback",
-                    "hint": "Provide tag_id/name for zero-focus UIA typing, or pass allow_foreground_fallback=true for a guarded foreground flash",
+                    "hint": "Provide tag_id/name for background-first UIA typing, or pass allow_foreground_fallback=true for a guarded foreground flash",
                 }));
             }
             let dry_run = self.cfg.dry_run;
@@ -1367,7 +1382,7 @@ impl WinglideServer {
             return Ok(json!({
                 "ok": matches!(
                     outcome,
-                    BgActionOutcome::Verified { .. } | BgActionOutcome::RedactedPassword { .. }
+                    BgActionOutcome::Verified { .. }
                 ),
                 "delivery": "background_uia",
                 "outcome": outcome,
@@ -1395,16 +1410,17 @@ impl WinglideServer {
         let hwnd_opt = self.active_target_hwnd()?;
 
         if let Some(hwnd) = hwnd_opt {
+            let allow_unminimize = !self.cfg.read_only && self.cfg.trust_mode != TrustMode::Guide;
             let before = match self.last_frame.as_ref() {
                 Some((owner, img)) if *owner == Some(hwnd) => img.clone(),
-                _ => capture_window_background(hwnd)?
+                _ => capture_window_background_with_options(hwnd, allow_unminimize)?
                     .image
                     .ok_or_else(|| WinglideError::VisionError("window pixels unavailable".into()))?,
             };
             let mut successful_probes = 0usize;
             let mut last_err: Option<WinglideError> = None;
             while Instant::now() < deadline {
-                match capture_window_background(hwnd) {
+                match capture_window_background_with_options(hwnd, allow_unminimize) {
                     Ok(bg) => match bg.image {
                         Some(after) => {
                             if after.dimensions() != before.dimensions() {
@@ -1541,7 +1557,7 @@ impl WinglideServer {
                     }
                     json!({ "ok": true, "slept_ms": ms })
                 }
-                "snapshot" => self.tool_snapshot(step)?,
+                "snapshot" => self.tool_snapshot(step, false)?,
                 other => {
                     return Err(WinglideError::InvalidArgument(format!(
                         "unsupported pipeline op '{other}'"
@@ -1559,7 +1575,11 @@ impl WinglideServer {
             }
         }
         let final_snapshot = if return_snapshot {
-            Some(self.tool_snapshot(&json!({ "include_image": true }))?)
+            let mut snapshot_args = json!({ "include_image": true });
+            if let Some(save_image) = args.get("save_image") {
+                snapshot_args["save_image"] = save_image.clone();
+            }
+            Some(self.tool_snapshot(&snapshot_args, true)?)
         } else {
             None
         };
@@ -1821,9 +1841,9 @@ impl WinglideServer {
 
             let snap_val = self.tool_snapshot(&json!({
                 "include_image": true,
-                "_skip_disk_write": true,
+                "save_image": false,
                 "format": "compact",
-            }))?;
+            }), false)?;
 
             // Adaptive DXGI dirty-rect 1:1 high-res ROI crop when unoccluded foreground window
             // changed <= 1/3 area; otherwise full Set-of-Mark annotated window frame so the VLM
@@ -2051,14 +2071,7 @@ impl WinglideServer {
         }))
     }
 
-    fn tool_status(&mut self, args: &Value) -> WinglideResult<Value> {
-        if args
-            .get("clear_hard_stop")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
-            self.arbiter.clear_hard_stop();
-        }
+    fn tool_status(&self) -> WinglideResult<Value> {
         let byok_ready = ByokEndpointConfig::from_env(None, None, None)
             .ok()
             .map(|c| {
@@ -2108,7 +2121,7 @@ impl<'a> ScriptHostBridge for McpScriptBridge<'a> {
         let _ = self.server.tool_snapshot(&json!({
             "include_image": false,
             "query": query,
-        }))?;
+        }), false)?;
         let title = self
             .server
             .bound_window
@@ -2285,6 +2298,7 @@ fn parse_checked_marker(class_name: &str) -> Option<bool> {
 pub fn is_likely_high_risk_label(label: &str) -> bool {
     let low = label.to_ascii_lowercase();
     const KEYWORDS: &[&str] = &[
+        "export", "overwrite", "导出", "覆盖",
         "delete",
         "remove",
         "erase",
@@ -2314,6 +2328,16 @@ pub fn is_likely_high_risk_label(label: &str) -> bool {
     KEYWORDS.iter().any(|k| low.contains(k))
 }
 
+fn capture_requested(args: &Value, preference: Option<&str>) -> WinglideResult<bool> {
+    match args.get("save_image") {
+        Some(Value::Bool(b)) => Ok(*b),
+        None | Some(Value::Null) => Ok(preference.is_some_and(|v| v.trim() == "1")),
+        Some(_) => Err(WinglideError::InvalidArgument(
+            "save_image must be a boolean".into(),
+        )),
+    }
+}
+
 fn error_kind(err: &WinglideError) -> &'static str {
     match err {
         WinglideError::InvalidArgument(_) => "invalid_argument",
@@ -2332,11 +2356,12 @@ pub fn tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "winglide_windows",
-            "description": "List Windows windows, bind any app window (Office, Chrome, Edge, WeChat, VS Code, Explorer, CAD, etc.) for zero-focus background control via official Win32 UIA (`bind_bg`), launch an app in the background (`launch_bg`), unbind (`unbind_bg`), or focus a window.",
+            "description": "List desktop windows, bind supported windows for background UI Automation (`bind_bg`), launch an app in the background (`launch_bg`, confirmed in Review mode), unbind (`unbind_bg`), or focus a window.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["list", "bind_bg", "unbind_bg", "launch_bg", "focus"] },
+                    "mode": { "type": "string", "enum": ["guide", "review", "auto"] },
                     "query": { "type": "string" },
                     "hwnd": { "type": "integer" },
                     "title_contains": { "type": "string" },
@@ -2358,13 +2383,14 @@ pub fn tool_definitions() -> Vec<Value> {
                     "limit": { "type": "integer" },
                     "format": { "type": "string", "enum": ["compact", "json"] },
                     "since_epoch": { "type": "integer" },
+                    "save_image": { "type": "boolean", "description": "Opt into disk storage independently of the MCP image response." },
                     "include_image": { "type": "boolean" }
                 }
             }
         }),
         json!({
             "name": "winglide_click",
-            "description": "Click a control by `[tag_id]` or `name`, or walk a native Win32 menu (`menu_path`). Runs zero-focus via UIA on bound windows (optional warning-guarded foreground flash via `allow_foreground_fallback=true`). Respects `TrustMode` (`guide` draws Coach arrows; `review` confirms high-risk clicks).",
+            "description": "Click a control by `[tag_id]` or `name`, or walk a native Win32 menu (`menu_path`). Runs background-first via UIA on bound windows (optional warning-guarded foreground flash via `allow_foreground_fallback=true`). Respects `TrustMode` (`guide` draws Coach arrows; `review` confirms high-risk clicks).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2383,7 +2409,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "winglide_type",
-            "description": "Enter text into a desktop control via zero-focus UIA ValuePattern/WM_SETTEXT with readback verification, or transactional Win+V-private clipboard paste / Unicode input.",
+            "description": "Enter text into a desktop control via background-first UIA ValuePattern/WM_SETTEXT with readback verification, or transactional Win+V-private clipboard paste / Unicode input.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2429,11 +2455,12 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "winglide_pipeline",
-            "description": "Execute a predictable sequence of up to 32 desktop steps (`click_tag`, `click_name`, `type`, `hotkey`, `scroll`, `wait_change`, `sleep`, `snapshot`) in a single zero-roundtrip MCP call.",
+            "description": "Execute a predictable sequence of up to 32 desktop steps (`click_tag`, `click_name`, `type`, `hotkey`, `scroll`, `wait_change`, `sleep`, `snapshot`) in a single MCP request.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "steps": { "type": "array", "items": { "type": "object" } },
+                    "save_image": { "type": "boolean" },
                     "return_snapshot": { "type": "boolean" }
                 },
                 "required": ["steps"]
@@ -2475,7 +2502,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "winglide_fast_loop",
-            "description": "Run a closed-loop visual desktop task using DXGI dirty-rect ROI cropping, 5-turn prefix caching, Alt+Q Revision Fence, and Double-Esc kill switch via your official BYOK API (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) or zero-cloud local `OLLAMA_HOST`.",
+            "description": "Run a visual desktop task with DXGI region cropping, 5-turn context history, Alt+Q Revision Fence and Double-Esc emergency stop. Requires a configured vision provider (local Ollama or BYOK).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2491,13 +2518,8 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "winglide_status",
-            "description": "Inspect WinGlide trust mode, bound window, human-yield / Double-Esc kill-switch state (optionally clearing hard stop), overlay status, and configured BYOK provider.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "clear_hard_stop": { "type": "boolean" }
-                }
-            }
+            "description": "Inspect WinGlide trust mode, bound window, human-yield, Double-Esc emergency-stop state, overlay status, and configured BYOK provider.",
+            "inputSchema": { "type": "object", "properties": {} }
         }),
     ]
 }
@@ -2678,6 +2700,82 @@ mod tests {
     }
 
     #[test]
+    fn status_cannot_clear_human_emergency_stop() {
+        let mut srv = dry_server(false, TrustMode::Auto);
+        srv.arbiter().latch_hard_stop();
+        let status = srv.dispatch_tool("winglide_status", &json!({"clear_hard_stop":true})).unwrap();
+        assert_eq!(status["hard_stopped"], true);
+        assert!(srv.arbiter().is_hard_stopped());
+        assert!(matches!(srv.require_writable("launch_bg"), Err(WinglideError::UserTakeoverActive(_))));
+        assert!(!tool_definitions().iter().any(|t| t.to_string().contains("clear_hard_stop")));
+    }
+
+    #[test]
+    fn windows_respect_narrower_modes() {
+        let mut srv = dry_server(false, TrustMode::Auto);
+        for action in ["launch_bg", "focus"] {
+            assert!(matches!(srv.tool_windows(&json!({"action":action,"mode":"guide"})), Err(WinglideError::ReadOnlyBlocked(_))));
+        }
+        let err = srv.tool_windows(&json!({"action":"launch_bg","mode":"review","program":"app","args":"private"})).unwrap_err();
+        assert!(matches!(err, WinglideError::UserTakeoverActive(_)));
+        assert!(!err.to_string().contains("private"));
+        for label in ["Export", "OVERWRITE", "导出", "覆盖"] {
+            assert!(is_likely_high_risk_label(label));
+        }
+        assert!(!is_likely_high_risk_label("View"));
+    }
+
+    #[test]
+    fn pipeline_only_delivers_a_requested_final_snapshot() {
+        let mut srv = dry_server(false, TrustMode::Auto);
+        for requested in [false, true] {
+            let result = srv.dispatch_tool("winglide_pipeline", &json!({
+                "steps": [{"op":"snapshot"}], "return_snapshot":requested, "save_image":false,
+            })).unwrap();
+            assert!(result["results"][0]["result"].is_object());
+            assert_eq!(result["snapshot"].is_object(), requested);
+            assert!(srv.pending_mcp_image.is_none());
+        }
+        let result = srv.dispatch_tool("winglide_pipeline", &json!({
+            "steps": [{"op":"snapshot"}, {"op":"invalid"}], "return_snapshot":true,
+        }));
+        assert!(result.is_err());
+        assert!(srv.pending_mcp_image.is_none());
+    }
+
+    #[test]
+    fn image_delivery_is_request_scoped() {
+        let mut srv = dry_server(false, TrustMode::Auto);
+        let rpc = srv.handle_json_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"winglide_snapshot"}}"#).unwrap();
+        let blocks = rpc["result"]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 1);
+        let payload: Value = serde_json::from_str(blocks[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(payload.get("som_jpg_path"), Some(&Value::Null));
+        assert!(!capture_requested(&json!({}), None).unwrap());
+        assert!(capture_requested(&json!({}), Some("1")).unwrap());
+        assert!(capture_requested(&json!({"save_image": null}), Some("1")).unwrap());
+        assert!(!capture_requested(&json!({"save_image": null}), None).unwrap());
+        assert!(!capture_requested(&json!({"save_image":false}), Some("1")).unwrap());
+        let (_, som) = srv.last_som_frame.as_ref().unwrap();
+        let jpeg = ScreenCapturer::encode_jpeg_bytes(som, 84).unwrap();
+        srv.pending_mcp_image = Some(jpeg.clone());
+        let content = srv.response_content(json!({}));
+        assert_eq!(content[1]["mimeType"], "image/jpeg");
+        let data = base64::engine::general_purpose::STANDARD.decode(content[1]["data"].as_str().unwrap()).unwrap();
+        assert_eq!(data, jpeg);
+        assert!(image::load_from_memory(&data).is_ok());
+        assert_eq!(srv.response_content(json!({})).len(), 1);
+        for name in ["bad", "winglide_status", "winglide_snapshot"] {
+            srv.pending_mcp_image = Some(jpeg.clone());
+            let result = srv.dispatch_tool(name, &json!({"include_image":false}));
+            assert_eq!(result.is_err(), name == "bad");
+            assert!(srv.pending_mcp_image.is_none());
+        }
+        srv.capture_dir = std::env::current_exe().unwrap();
+        assert!(srv.write_capture_jpeg("som", &jpeg).is_err());
+    }
+
+    #[test]
     fn rhai_script_runs_and_enforces_read_only() {
         let mut srv = dry_server(true, TrustMode::Review);
         let ok = srv
@@ -2718,6 +2816,31 @@ mod tests {
         assert!(
             narrowed.to_string().contains("Review mode fails closed"),
             "expected Review mode fail-closed error, got: {narrowed}"
+        );
+    }
+
+    #[test]
+    fn unbound_foreground_type_refuses_detected_password_tag() {
+        let mut srv = dry_server(false, TrustMode::Auto);
+        let pw_tag = SomTag {
+            tag_id: 3,
+            name: "Password".into(),
+            control_type: "Edit".into(),
+            target_rect: Rect::new(100, 100, 200, 32),
+            target_center: crate::types::Point::new(200, 116),
+            label_rect: Rect::new(100, 100, 22, 16),
+        };
+        let pw_ident = TagNativeIdentity {
+            is_password: true,
+            ..Default::default()
+        };
+        srv.last_tags.insert(3, (pw_tag, pw_ident));
+        let err = srv
+            .dispatch_tool("winglide_type", &json!({ "tag_id": 3, "text": "secret" }))
+            .unwrap_err();
+        assert!(
+            matches!(err, WinglideError::UserTakeoverActive(ref m) if m.contains("password field")),
+            "expected password refusal on unbound foreground tag, got: {err}"
         );
     }
 }

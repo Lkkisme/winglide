@@ -20,7 +20,10 @@ pub struct Win32ClipboardBackend;
 mod win_clip {
     use super::*;
     use std::ffi::c_void;
-    use windows::core::PCWSTR;
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
+    };
     use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
     use windows::Win32::System::DataExchange::{
         CloseClipboard, CountClipboardFormats, EmptyClipboard, GetClipboardData,
@@ -32,9 +35,29 @@ mod win_clip {
 
     const CF_UNICODETEXT: u32 = 13;
 
-    fn open_clipboard_with_retry() -> WinglideResult<()> {
+    struct ClipboardOwner(HWND);
+
+    impl ClipboardOwner {
+        fn new() -> WinglideResult<Self> {
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE::default(), w!("STATIC"), w!(""), WINDOW_STYLE::default(),
+                    0, 0, 0, 0, HWND_MESSAGE, None, None, None,
+                )
+            }.map_err(|e| WinglideError::PlatformError(format!("create clipboard owner window: {e}")))?;
+            Ok(Self(hwnd))
+        }
+    }
+
+    impl Drop for ClipboardOwner {
+        fn drop(&mut self) {
+            unsafe { let _ = DestroyWindow(self.0); }
+        }
+    }
+
+    fn open_clipboard_with_retry(owner: HWND) -> WinglideResult<()> {
         for attempt in 0..8 {
-            if unsafe { OpenClipboard(HWND::default()) }.is_ok() {
+            if unsafe { OpenClipboard(owner) }.is_ok() {
                 return Ok(());
             }
             if attempt < 7 {
@@ -95,7 +118,7 @@ mod win_clip {
     }
 
     pub fn snapshot_text() -> WinglideResult<Option<String>> {
-        open_clipboard_with_retry()?;
+        open_clipboard_with_retry(HWND::default())?;
         let _guard = ClipboardGuard;
         unsafe {
             if IsClipboardFormatAvailable(CF_UNICODETEXT).is_err() {
@@ -137,7 +160,8 @@ mod win_clip {
     }
 
     pub fn set_text(text: &str, private_history_exclude: bool) -> WinglideResult<()> {
-        open_clipboard_with_retry()?;
+        let owner = ClipboardOwner::new()?;
+        open_clipboard_with_retry(owner.0)?;
         let _guard = ClipboardGuard;
         unsafe {
             EmptyClipboard().map_err(|e| {
@@ -177,7 +201,8 @@ mod win_clip {
     }
 
     pub fn clear() -> WinglideResult<()> {
-        open_clipboard_with_retry()?;
+        let owner = ClipboardOwner::new()?;
+        open_clipboard_with_retry(owner.0)?;
         let _guard = ClipboardGuard;
         unsafe {
             EmptyClipboard().map_err(|e| {

@@ -1380,7 +1380,7 @@ fn default_stroke_width() -> f32 {
 
 pub fn parse_hex_color(hex: &str) -> RgbColor {
     let s = hex.trim().trim_start_matches('#');
-    if s.len() == 6 {
+    if s.len() == 6 && s.is_ascii() {
         if let (Ok(r), Ok(g), Ok(b)) = (
             u8::from_str_radix(&s[0..2], 16),
             u8::from_str_radix(&s[2..4], 16),
@@ -2473,6 +2473,12 @@ mod win_overlay {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn six_byte_non_ascii_color_is_rejected() {
+        assert_eq!(parse_hex_color("你好"), parse_hex_color("invalid"));
+        assert_eq!(parse_hex_color("#aA00Ff"), RgbColor { r: 170, g: 0, b: 255 });
+    }
+
     use super::*;
     use serde_json::json;
 

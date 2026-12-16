@@ -1,4 +1,4 @@
-﻿//! P0-4, P0-5, P0-6: Fast Screen/Window Capture, Timeout-Protected COM `IUIAutomation`
+﻿//! Fast Screen/Window Capture, Timeout-Protected COM `IUIAutomation`
 //! Tree Snapshotter, and Window/Process Manager.
 
 use crate::types::{
@@ -2277,6 +2277,17 @@ impl UiaSnapshotter {
                     let mut pattern_mask: u16 = 0;
                     let mut value_preview: Option<String> = None;
                     let mut expanded: Option<bool> = None;
+                    // Fail closed: an unreadable `IsPassword` is treated as a password field.
+                    let is_password = if used_cache {
+                        elem.CachedIsPassword()
+                            .or_else(|_| elem.CurrentIsPassword())
+                            .map(|b| b.as_bool())
+                            .unwrap_or(true)
+                    } else {
+                        elem.CurrentIsPassword()
+                            .map(|b| b.as_bool())
+                            .unwrap_or(true)
+                    } || class_name.to_ascii_lowercase().contains("password");
                     if used_cache {
                         if let Ok(v) = elem.GetCachedPropertyValue(UIA_RuntimeIdPropertyId) {
                             runtime_id = variant_i32_array(&v);
@@ -2291,12 +2302,6 @@ impl UiaSnapshotter {
                                 pattern_mask |= flag;
                             }
                         }
-                        // Fail closed: an unreadable `IsPassword` is treated as a password field.
-                        let is_password = elem
-                            .CachedIsPassword()
-                            .map(|b| b.as_bool())
-                            .unwrap_or(true)
-                            || class_name.to_ascii_lowercase().contains("password");
                         if !is_password && (pattern_mask & UIA_PAT_VALUE) != 0 {
                             let raw_value = elem
                                 .GetCachedPropertyValue(UIA_ValueValuePropertyId)
@@ -2356,6 +2361,7 @@ impl UiaSnapshotter {
                         pattern_mask,
                         value_preview,
                         expanded,
+                        is_password,
                     });
                 }
             };
@@ -2750,6 +2756,46 @@ impl Default for WindowManager {
     }
 }
 
+const SECRET_KEYS: &[&str] = &[
+    "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GROQ_API_KEY",
+    "WINGLIDE_API_KEY", "WINGLIDE_STT_API_KEY",
+];
+
+#[cfg(windows)]
+fn encode_sanitized_env(vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    let mut entries: Vec<_> = vars.into_iter().filter(|(key, _)| {
+        !SECRET_KEYS.iter().any(|s| key.eq_ignore_ascii_case(std::ffi::OsStr::new(s)))
+    }).collect();
+    entries.sort_by_cached_key(|(key, _)| key.to_string_lossy().to_uppercase());
+    let mut block = Vec::new();
+    for (key, value) in entries {
+        block.extend(key.encode_wide());
+        block.push(b'=' as u16);
+        block.extend(value.encode_wide());
+        block.push(0);
+    }
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
+#[cfg(windows)]
+fn build_sanitized_env_block() -> Vec<u16> {
+    encode_sanitized_env(std::env::vars_os())
+}
+
+#[cfg(any(windows, test))]
+fn executable_token(command_line: &str) -> &str {
+    let cmd = command_line.trim_start();
+    if let Some(quoted) = cmd.strip_prefix('"') {
+        return quoted.split_once('"').map(|(exe, _)| exe).unwrap_or("<invalid executable>");
+    }
+    cmd.split_whitespace().next().unwrap_or("<unknown executable>")
+}
+
 impl WindowManager {
     pub fn new() -> Self {
         Self::default()
@@ -3039,6 +3085,9 @@ impl WindowManager {
         hidden: bool,
         show_cmd: Option<u16>,
     ) -> Result<u32, (WinglideError, Option<i32>)> {
+        if command_line.contains('\0') {
+            return Err((WinglideError::InvalidArgument("command line contains NUL".into()), None));
+        }
         if command_line.trim().is_empty() {
             return Err((
                 WinglideError::InvalidArgument(
@@ -3056,6 +3105,7 @@ impl WindowManager {
             use windows::Win32::Foundation::CloseHandle;
             use windows::Win32::System::Threading::{
                 CreateProcessW, CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, PROCESS_INFORMATION,
+                CREATE_UNICODE_ENVIRONMENT,
                 STARTF_USESHOWWINDOW, STARTUPINFOW,
             };
 
@@ -3063,12 +3113,14 @@ impl WindowManager {
                 OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
             }
 
-                        let mut cmd_w = to_wide_mut(command_line);
+            let mut cmd_w = to_wide_mut(command_line);
+            let env_block = build_sanitized_env_block();
+            let program = executable_token(command_line);
 
             unsafe {
                 let mut si = STARTUPINFOW::default();
                 si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
-                                if hidden {
+                if hidden {
                     si.dwFlags = STARTF_USESHOWWINDOW;
                     si.wShowWindow = 0; // SW_HIDE
                 } else if let Some(sc) = show_cmd {
@@ -3088,15 +3140,15 @@ impl WindowManager {
                     None,
                     None,
                     false,
-                    flags,
-                    None,
+                    flags | CREATE_UNICODE_ENVIRONMENT,
+                    Some(env_block.as_ptr().cast()),
                     None,
                     &si,
                     &mut pi,
                 )
                 .map_err(|e| {
                     (
-                        WinglideError::IoError(format!("CreateProcessW({command_line}) failed: {e}")),
+                        WinglideError::IoError(format!("CreateProcessW({program}) failed: {e}")),
                         Some(e.code().0),
                     )
                 })?;
@@ -3127,6 +3179,7 @@ impl WindowManager {
     /// Uses `CreateProcessW` first, falling back to timeout-bounded
     /// `ShellExecuteExW(verb="open", SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC)` for bare App Paths
     /// (e.g., `notepad.exe`, `calc.exe`) or registered shell documents.
+    /// Shell fallback cannot supply a sanitized environment and is disabled when API keys are present.
     pub fn launch_process_with_show(
         program: &str,
         args: &str,
@@ -3134,6 +3187,10 @@ impl WindowManager {
         show_cmd: Option<u16>,
     ) -> Result<u32, WinglideError> {
         let clean_prog = program.trim().trim_matches('"');
+        if clean_prog.contains(['\0', '"']) || args.contains('\0') {
+            return Err(WinglideError::InvalidArgument("invalid program or arguments".into()));
+        }
+        let shell_allowed = !SECRET_KEYS.iter().any(|key| std::env::var_os(key).is_some());
         if clean_prog.is_empty() {
             return Err(WinglideError::InvalidArgument(
                 "launch_process requires non-empty program".into(),
@@ -3178,13 +3235,18 @@ impl WindowManager {
             match Self::spawn_process_with_hresult(&full_cmd, hidden, show_cmd) {
                 Ok(pid) => return Ok(pid),
                 Err((create_err, _)) => {
-                    if !should_fallback_shell_execute(clean_prog) {
+                    if !shell_allowed || !should_fallback_shell_execute(clean_prog) {
                         return Err(create_err);
                     }
                 }
             }
         }
 
+        if !shell_allowed {
+            return Err(WinglideError::InvalidArgument(
+                "shell launch cannot isolate configured API credentials".into(),
+            ));
+        }
         #[cfg(windows)]
         {
             use std::ffi::OsStr;
@@ -3390,6 +3452,25 @@ pub(crate) unsafe fn read_window_title_nonblocking(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn child_environment_is_sorted_and_sanitized() {
+        let mut vars: Vec<_> = SECRET_KEYS.iter().map(|k| (k.to_ascii_lowercase().into(), "secret".into())).collect();
+        for (k, v) in [("TEMP", ""), ("PATH", "a=b"), ("SystemRoot", "Windows"), ("WINGLIDE_PROVIDER", "local"), ("名", "值"), ("OpenAI_API_Key", "secret")] {
+            vars.push((k.into(), v.into()));
+        }
+        assert_eq!(String::from_utf16(&encode_sanitized_env(vars)).unwrap(),
+            "PATH=a=b\0SystemRoot=Windows\0TEMP=\0WINGLIDE_PROVIDER=local\0名=值\0\0");
+        assert_eq!(encode_sanitized_env([]), [0, 0]);
+    }
+
+    #[test]
+    fn launch_errors_only_name_the_executable() {
+        assert_eq!(executable_token("  app.exe private"), "app.exe");
+        assert_eq!(executable_token("\"a b.exe\" private"), "a b.exe");
+        assert_eq!(executable_token("\"a b.exe private"), "<invalid executable>");
+    }
+
     use super::*;
 
     #[test]
@@ -3467,6 +3548,7 @@ mod tests {
                 pattern_mask: 1 << (i % 8),
                 value_preview: Some(format!("value of {}", element.name)),
                 expanded: Some(i % 2 == 0),
+                is_password: false,
                 element,
             })
             .collect();

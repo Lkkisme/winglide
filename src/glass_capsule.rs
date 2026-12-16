@@ -3,7 +3,7 @@
 //!
 //! Aesthetic & engineering invariants:
 //! - Default = Luminous Pearl White Liquid Frosted Glass (auto-adapting to Windows Light/Dark
-//!   theme via `HKCU\...\Themes\Personalize\AppsUseLightTheme`, never neon dark slop).
+//!   theme via `HKCU\...\Themes\Personalize\AppsUseLightTheme`).
 //! - Uses official `DWMWA_USE_HOSTBACKDROPBRUSH` + `Windows.UI.Composition` `HostBackdropBrush`
 //!   so the floating capsule renders TRUE live frosted glass blur even when unfocused
 //!   (`WS_EX_NOACTIVATE`) and morphing with rounded corners.
@@ -418,7 +418,7 @@ pub fn run_glass_orb(cfg: &GlassOrbConfig) -> WinglideResult<serde_json::Value> 
     let (mods, vk, pretty) = parse_global_hotkey(&cfg.hotkey)
         .map_err(WinglideError::InvalidArgument)?;
     let palette = GlassPalette::resolve(cfg.theme);
-    let stt = SttConfig::from_env();
+    let stt = SttConfig::from_env()?;
     if cfg.dry_run {
         return Ok(serde_json::json!({
             "ok": true,

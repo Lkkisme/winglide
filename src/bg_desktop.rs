@@ -93,10 +93,6 @@ pub enum BgActionOutcome {
         post_value: Option<String>,
         read_only: Option<bool>,
     },
-    RedactedPassword {
-        pattern_used: String,
-        detail: String,
-    },
     NeedsForegroundFallback {
         reason: String,
     },
@@ -225,15 +221,23 @@ pub fn window_bounds_background(hwnd: u64) -> WinglideResult<(Rect, bool)> {
     }
 }
 
-/// Captures `hwnd` through `PrintWindow` into an off-screen DIB. Never focuses or raises the
-/// window; an all-black frame is reported as `pixel_capture_unavailable` with `image: None`.
+/// Captures `hwnd` through `PrintWindow` or WGC, allowing background restoration.
+/// Unavailable pixels are reported with `image: None`.
 pub fn capture_window_background(hwnd: u64) -> WinglideResult<BgWindowCapture> {
+    capture_window_background_with_options(hwnd, true)
+}
+
+pub fn capture_window_background_with_options(
+    hwnd: u64,
+    allow_unminimize: bool,
+) -> WinglideResult<BgWindowCapture> {
     #[cfg(windows)]
     {
-        win::capture_window_background(hwnd)
+        win::capture_window_background(hwnd, allow_unminimize)
     }
     #[cfg(not(windows))]
     {
+        let _ = allow_unminimize;
         Err(WinglideError::PlatformError(format!(
             "background window capture for {hwnd:#x} requires Windows"
         )))
@@ -377,7 +381,7 @@ impl UiaBackgroundActor {
     }
 
     /// Writes `text` into the control behind `tag` (`ValuePattern` or Win32 `WM_SETTEXT`) with
-    /// value readback. Password fields are written without ever reading or returning plaintext.
+    /// value readback. Detected password fields require manual entry.
     pub fn bg_type_into_element(
         target_hwnd: u64,
         ident: &TagNativeIdentity,
@@ -513,9 +517,28 @@ impl Drop for ForegroundRestoreGuard {
     }
 }
 
+pub(crate) fn require_non_password_target(is_password: bool) -> WinglideResult<()> {
+    if is_password {
+        return Err(WinglideError::UserTakeoverActive(
+            "refusing to automate password field; manual human entry required".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn password_targets_require_manual_entry() {
+    assert!(matches!(require_non_password_target(true), Err(WinglideError::UserTakeoverActive(msg))
+        if msg == "refusing to automate password field; manual human entry required"));
+    assert!(require_non_password_target(crate::types::is_masked_password_bullets("••••")).is_err());
+    assert!(require_non_password_target(false).is_ok());
+}
+
 #[cfg(windows)]
 mod win {
     use super::{
+        require_non_password_target,
         exe_basename_stem, is_effectively_blank_frame, menu_segment_matches, BgActionOutcome,
         BgLaunchResult, BgWindowBinding, BgWindowCapture, WinglideResult, BG_IN_FLIGHT_GRACE_MS,
         BG_WORKER_TIMEOUT_MS, SW_SHOWNOACTIVATE,
@@ -710,12 +733,54 @@ mod win {
     }
 
     pub(super) fn window_bounds_background(hwnd: u64) -> WinglideResult<(Rect, bool)> {
+        let bounds = capture_bounds(hwnd, true)?;
+        Ok((bounds.rect, bounds.unminimized))
+    }
+
+    struct CaptureBounds {
+        rect: Rect,
+        unminimized: bool,
+        minimized: bool,
+    }
+
+    fn capture_bounds(hwnd: u64, allow_unminimize: bool) -> WinglideResult<CaptureBounds> {
         let _dpi_guard = ThreadPmv2DpiGuard::enter();
         ensure_responsive_window(hwnd)?;
         unsafe {
             let h = hwnd_of(hwnd);
             let mut unminimized = false;
-            if IsIconic(h).as_bool() {
+            if !allow_unminimize && IsIconic(h).as_bool() {
+                use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+                use windows::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, WINDOWPLACEMENT, GWL_EXSTYLE, WS_EX_TOOLWINDOW};
+                let mut placement = WINDOWPLACEMENT {
+                    length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                    ..Default::default()
+                };
+                GetWindowPlacement(h, &mut placement).map_err(|e| com_err("GetWindowPlacement", e))?;
+                let wr = placement.rcNormalPosition;
+                let width = wr.right.saturating_sub(wr.left);
+                let height = wr.bottom.saturating_sub(wr.top);
+                if !(1..=16_384).contains(&width) || !(1..=16_384).contains(&height) {
+                    return Err(WinglideError::PlatformError("minimized window has unusable restored bounds".into()));
+                }
+                let (mut x, mut y) = (wr.left, wr.top);
+                if GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 == 0 {
+                    let mut info = MONITORINFO {
+                        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                        ..Default::default()
+                    };
+                    GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut info)
+                        .ok().map_err(|e| com_err("GetMonitorInfoW", e))?;
+                    x += info.rcWork.left - info.rcMonitor.left;
+                    y += info.rcWork.top - info.rcMonitor.top;
+                }
+                return Ok(CaptureBounds {
+                    rect: Rect::new(x, y, width as u32, height as u32),
+                    unminimized: false,
+                    minimized: true,
+                });
+            }
+            if allow_unminimize && IsIconic(h).as_bool() {
                 let raw_prev_fg = GetForegroundWindow();
                 let prev_fg = if !raw_prev_fg.0.is_null() && !IsIconic(raw_prev_fg).as_bool() {
                     raw_prev_fg
@@ -802,7 +867,11 @@ mod win {
                     "window {hwnd:#x} has unusable bounds {w}x{hgt} for background capture"
                 )));
             }
-            Ok((Rect::new(wr.left, wr.top, w, hgt), unminimized))
+            Ok(CaptureBounds {
+                rect: Rect::new(wr.left, wr.top, w, hgt),
+                unminimized,
+                minimized: false,
+            })
         }
     }
 
@@ -926,8 +995,7 @@ mod win {
 
     /// Event-driven single-window Windows Graphics Capture (`WGC`) fallback for hardware-accelerated
     /// / WinUI 3 / Electron windows whose off-screen `PrintWindow` frame is blank.
-    /// Zero `10ms` polling: registers `FrameArrived` and waits on a bounded `SyncReceiver`, disabling
-    /// the yellow capture border via `SetIsBorderRequired(false)` where supported.
+    /// Waits for `FrameArrived` while retaining the standard Windows capture indicator.
     fn capture_window_wgc_rgba(hwnd: u64) -> Option<RgbaImage> {
         use windows::core::{IInspectable, Interface};
         use windows::Foundation::TypedEventHandler;
@@ -1003,7 +1071,6 @@ mod win {
         )
         .ok()?;
         let session = frame_pool.CreateCaptureSession(&item).ok()?;
-        let _ = session.SetIsBorderRequired(false);
         let _ = session.SetIsCursorCaptureEnabled(false);
 
         let (tx, rx) = mpsc::sync_channel::<()>(1);
@@ -1096,13 +1163,23 @@ mod win {
         result
     }
 
-    pub(super) fn capture_window_background(hwnd: u64) -> WinglideResult<BgWindowCapture> {
+    pub(super) fn capture_window_background(hwnd: u64, allow_unminimize: bool) -> WinglideResult<BgWindowCapture> {
         // `PrintWindow` sends a synchronous `WM_PRINT`; bound it so a window that hangs mid-call
-        // cannot stall the caller. Win `try_begin_dispatch` before `window_bounds_background` so
+        // cannot stall the caller. Win `try_begin_dispatch` before `capture_bounds` so
         // an abandoned worker never un-minimizes/reorders the window after caller timeout.
         run_bounded("background window capture", BG_WORKER_TIMEOUT_MS, move |gate| {
             gate.try_begin_dispatch()?;
-            let (window_bounds, unminimized_in_background) = window_bounds_background(hwnd)?;
+            let bounds = capture_bounds(hwnd, allow_unminimize)?;
+            let window_bounds = bounds.rect;
+            let unminimized_in_background = bounds.unminimized;
+            if bounds.minimized {
+                return Ok(BgWindowCapture {
+                    image: None,
+                    pixel_capture_unavailable: true,
+                    window_bounds,
+                    unminimized_in_background: false,
+                });
+            }
             let _dpi_guard = ThreadPmv2DpiGuard::enter();
             let frame =
                 unsafe { print_window_rgba(hwnd, window_bounds.width, window_bounds.height)? };
@@ -1362,13 +1439,6 @@ mod win {
                     detail: format!("{detail}{NOTE}"),
                     post_value,
                     read_only,
-                }),
-                Ok(BgActionOutcome::RedactedPassword {
-                    pattern_used,
-                    detail,
-                }) if restored => Ok(BgActionOutcome::RedactedPassword {
-                    pattern_used,
-                    detail: format!("{detail}{NOTE}"),
                 }),
                 other => other,
             }
@@ -1805,14 +1875,14 @@ mod win {
     }
 
     unsafe fn capture_evidence(session: &UiaSession, target_hwnd: u64, pid: u32) -> EffectEvidence {
-        let first = capture_window_background(target_hwnd)
+        let first = capture_window_background(target_hwnd, true)
             .ok()
             .and_then(|cap| cap.image);
         // A window that already repaints on its own (video, spinner) makes pixel deltas
         // meaningless as proof of effect: drop the frame so only structural evidence counts.
         let frame = first.and_then(|a| {
             std::thread::sleep(Duration::from_millis(30));
-            let b = capture_window_background(target_hwnd).ok()?.image?;
+            let b = capture_window_background(target_hwnd, true).ok()?.image?;
             (!frames_differ(&a, &b)).then_some(b)
         });
         EffectEvidence {
@@ -1867,7 +1937,7 @@ mod win {
             }
         }
         if let Some(ref before) = pre.frame {
-            if let Some(after) = capture_window_background(target_hwnd).ok().and_then(|c| c.image) {
+            if let Some(after) = capture_window_background(target_hwnd, true).ok().and_then(|c| c.image) {
                 if frames_differ(before, &after) {
                     return Some(("pixel_diff", "window pixels changed after the action".into()));
                 }
@@ -2484,11 +2554,7 @@ mod win {
         target: &EditTarget,
         written: BgActionOutcome,
     ) -> WinglideResult<BgActionOutcome> {
-        let enter_fallback_reason = if matches!(written, BgActionOutcome::RedactedPassword { .. }) {
-            "bg_password_submit_enter_requires_foreground"
-        } else {
-            "bg_submit_enter_requires_foreground"
-        };
+        let enter_fallback_reason = "bg_submit_enter_requires_foreground";
         if target.child_hwnd == 0 {
             return Ok(BgActionOutcome::needs_foreground(enter_fallback_reason));
         }
@@ -2544,13 +2610,6 @@ mod win {
                 post_value: None,
                 read_only,
             },
-            BgActionOutcome::RedactedPassword {
-                pattern_used,
-                detail,
-            } => BgActionOutcome::RedactedPassword {
-                pattern_used,
-                detail: format!("{detail}; Enter posted to control: {effect_detail}"),
-            },
             other => other,
         })
     }
@@ -2565,6 +2624,7 @@ mod win {
         text: &str,
         clear_first: bool,
     ) -> WinglideResult<BgActionOutcome> {
+        require_non_password_target(target.is_password)?;
         let edit_hwnd = target.is_win32_edit.then(|| hwnd_of(target.child_hwnd));
         let win32_read_only = edit_hwnd
             .map(|h| (GetWindowLongW(h, GWL_STYLE) as u32 & (ES_READONLY as u32)) != 0);
@@ -2588,43 +2648,6 @@ mod win {
             read_only: Some(true),
         };
 
-        if target.is_password {
-            if win32_read_only == Some(true) {
-                return Ok(read_only_rejected("WM_SETTEXT"));
-            }
-            if pat_read_only == Some(true) {
-                return Ok(read_only_rejected("ValuePattern"));
-            }
-            // Password fields are write-only here: the existing value is never read, so the new
-            // text always replaces it and nothing is returned.
-            let detail = "password field written; existing value was never read (text replaces it) and nothing is echoed";
-            if let (Some(h), Some(false)) = (edit_hwnd, win32_read_only) {
-                gate.try_begin_dispatch()?;
-                return Ok(if win32_set_edit_text(h, text) {
-                    BgActionOutcome::RedactedPassword {
-                        pattern_used: "WM_SETTEXT".into(),
-                        detail: detail.into(),
-                    }
-                } else {
-                    BgActionOutcome::needs_foreground("win32_set_text_rejected")
-                });
-            }
-            if let (Some(pat), Some(false)) = (value_pat.as_ref(), pat_read_only) {
-                gate.try_begin_dispatch()?;
-                return Ok(match pat.SetValue(&BSTR::from(text)) {
-                    Ok(()) => BgActionOutcome::RedactedPassword {
-                        pattern_used: "ValuePattern".into(),
-                        detail: detail.into(),
-                    },
-                    Err(e) => BgActionOutcome::needs_foreground(format!(
-                        "uia_set_value_failed: {e}"
-                    )),
-                });
-            }
-            return Ok(BgActionOutcome::needs_foreground(
-                "no_writable_uia_value_pattern",
-            ));
-        }
         let readback = |pattern: &str, pre: &str, post: &str| {
             if verify_input_readback_outcome(text, Some(pre), post, clear_first) {
                 BgActionOutcome::Verified {
@@ -2651,8 +2674,6 @@ mod win {
         };
         // A value that reads back as password bullets is treated as a secret, whatever the
         // control claims: never rewrite or echo it from the background.
-        let masked_refusal =
-            || BgActionOutcome::needs_foreground("masked_value_refused_background_write");
 
         if let Some(h) = edit_hwnd {
             if win32_read_only == Some(true) {
@@ -2661,9 +2682,7 @@ mod win {
             let Some(pre_val) = win32_edit_text(h) else {
                 return Ok(BgActionOutcome::needs_foreground("win32_get_text_timeout"));
             };
-            if is_masked_password_bullets(&pre_val) {
-                return Ok(masked_refusal());
-            }
+            require_non_password_target(is_masked_password_bullets(&pre_val))?;
             gate.try_begin_dispatch()?;
             if !win32_set_edit_text(h, &desired(&pre_val)) {
                 return Ok(BgActionOutcome::needs_foreground("win32_set_text_rejected"));
@@ -2681,9 +2700,7 @@ mod win {
                 .CurrentValue()
                 .map_err(|e| com_err("ValuePattern.CurrentValue", e))?
                 .to_string();
-            if is_masked_password_bullets(&pre_val) {
-                return Ok(masked_refusal());
-            }
+            require_non_password_target(is_masked_password_bullets(&pre_val))?;
             gate.try_begin_dispatch()?;
             if let Err(e) = pat.SetValue(&BSTR::from(desired(&pre_val).as_str())) {
                 return Ok(BgActionOutcome::needs_foreground(format!(
@@ -2722,7 +2739,6 @@ mod win {
             let written = write_text(gate, &target, &text, clear_first)?;
             let wrote_ok = match &written {
                 BgActionOutcome::Verified { read_only, .. } => *read_only != Some(true),
-                BgActionOutcome::RedactedPassword { .. } => true,
                 BgActionOutcome::NeedsForegroundFallback { .. } => false,
             };
             if submit_enter && wrote_ok {
