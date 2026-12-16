@@ -6,7 +6,7 @@
 
 独立 Rust MCP 服务，基于官方 UI Automation 在后台操控受支持的 Windows 应用，无需 Python 或 Electron。
 
-[English](README.md) · [简体中文](README_CN.md) · [SKILL.md](SKILL.md)
+[English](README.md) · [简体中文](README_CN.md) · [SKILL.md](SKILL.md) · [Website](https://lkkisme.github.io/winglide/)
 
 [![CI](https://github.com/Lkkisme/winglide/actions/workflows/ci.yml/badge.svg)](https://github.com/Lkkisme/winglide/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Lkkisme/winglide?color=2563EB&label=Release)](https://github.com/Lkkisme/winglide/releases)
@@ -62,7 +62,7 @@ ARM64 用户请将文件名替换为 `winglide-win32-arm64.exe`。如需在运�
 
 录制 `demo` 或 `orb` 时加 `--demo-visible-in-capture`，即可让默认防录屏的浮层和光球入镜。
 
-**实测 v0.1.3 发布体积：** x64 为 `3.84 MiB`、ARM64 为 `3.47 MiB`（单独立可执行文件，无需 Python、Node 或 Electron）。
+**实测 v0.1.4 发布体积：** x64 为 `3.89 MiB`、ARM64 为 `3.51 MiB`（单独立可执行文件，无需 Python、Node 或 Electron）。
 
 ## 核心特性
 
@@ -85,7 +85,7 @@ WinGlide 绘制箭头和说明，通过 `WDA_EXCLUDEFROMCAPTURE` 请求排除浮
 
 **独立语音光球（`winglide orb`，v0.1.4）。**
 
-按住 `Alt+Q` 说话，松开发送；轻按一次可锁定免提录音，再按一次发送。左键单击托盘图标也可切换录音，按 `Esc` 取消录音或转写。右键可选择麦克风、主题和执行方式，查看转写状态。待机时胶囊完全隐藏，停止录音和动画定时器。
+按住 `Alt+Q` 说话，松开发送；轻按一次可锁定免提录音，再按一次发送。左键单击托盘图标也可切换录音，按 `Esc` 取消录音或丢弃待返回的转写结果。右键可选择麦克风、主题和执行方式，查看转写状态。待机时胶囊完全隐藏，停止录音和动画定时器。
 
 未配置转写服务时，自动通过原生 SAPI 5 使用已安装的 Windows 离线语音识别。设置 `WINGLIDE_STT_PROVIDER=windows` 可强制使用该模式，无需 API Key。也可使用 Whisper 兼容服务（`WINGLIDE_STT_URL`）、Groq、OpenAI 或 Gemini。仅设置 `WINGLIDE_LOG_TRANSCRIPTS=1` 时才向标准输出打印转写文本。
 

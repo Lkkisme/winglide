@@ -11,7 +11,7 @@ $SourcePatterns = @(
     @{ Name = "RawApiKey"; Regex = '\b(sk-[A-Za-z0-9_-]{24,}|ghp_[A-Za-z0-9]{30,}|AIza[0-9A-Za-z_-]{35})\b' }
 )
 
-$SkipExts = @(".png", ".jpg", ".jpeg", ".gif", ".ico", ".exe", ".dll", ".pdb", ".rlib", ".mcpb", ".zip")
+$SkipExts = @(".png", ".jpg", ".jpeg", ".gif", ".mp4", ".ico", ".exe", ".dll", ".pdb", ".rlib", ".mcpb", ".zip")
 $SkipFiles = @("scripts/check_release.ps1", ".gitleaks.toml")
 
 $Violations = New-Object System.Collections.Generic.List[string]

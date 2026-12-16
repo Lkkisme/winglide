@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://lkkisme.github.io/winglide/sitemap.xml
