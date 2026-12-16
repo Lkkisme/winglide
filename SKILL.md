@@ -1,6 +1,6 @@
 ---
 name: winglide
-description: Install and configure WinGlide, a standalone ~3.8 MiB Rust Windows 10/11 desktop automation MCP server with UI Automation background control, visual Guide arrows (capture exclusion requested by default), DXGI dirty-rect 1:1 crops, and a translucent liquid-glass voice orb.
+description: Install and configure WinGlide, a standalone ~3.9 MiB Rust Windows 10/11 desktop automation MCP server with UI Automation background control, visual Guide arrows (capture exclusion requested by default), DXGI dirty-rect 1:1 crops, and a translucent liquid-glass voice orb.
 ---
 
 # WinGlide — Agent Installation & Usage Guide (Windows 10/11)

@@ -6,7 +6,7 @@
 
 Standalone Rust MCP server that automates supported Windows apps in the background via UI Automation — no Python or Electron.
 
-[English](README.md) · [简体中文](README_CN.md) · [SKILL.md](SKILL.md)
+[English](README.md) · [简体中文](README_CN.md) · [SKILL.md](SKILL.md) · [Website](https://lkkisme.github.io/winglide/)
 
 [![CI](https://github.com/Lkkisme/winglide/actions/workflows/ci.yml/badge.svg)](https://github.com/Lkkisme/winglide/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Lkkisme/winglide?color=2563EB&label=Release)](https://github.com/Lkkisme/winglide/releases)
@@ -62,7 +62,7 @@ The demo opens a local Win32 window and shows the curved Coach arrow, unfocused 
 
 Add `--demo-visible-in-capture` to `demo` or `orb` to include the overlays in a recording.
 
-**Measured v0.1.3 release sizes:** `3.84 MiB` x64 / `3.47 MiB` ARM64 (single standalone binary; no Python, Node, or Electron runtime required).
+**Measured v0.1.4 release sizes:** `3.89 MiB` x64 / `3.51 MiB` ARM64 (single standalone binary; no Python, Node, or Electron runtime required).
 
 ## How it works
 
@@ -86,7 +86,7 @@ Uploading a downscaled 4K screenshot on every step wastes cloud vision tokens an
 
 **Standalone Voice Orb (`winglide orb`, v0.1.4).**
 
-Hold `Alt+Q` to talk and release to send. A quick tap locks recording hands-free; tap again to send. Left-click the tray icon to toggle recording or press `Esc` to cancel recording or transcription. Right-click to choose a microphone, theme or brain and check speech status. The capsule hides while idle, with no recording or animation timer.
+Hold `Alt+Q` to talk and release to send. A quick tap locks recording hands-free; tap again to send. Left-click the tray icon to toggle recording or press `Esc` to cancel recording or discard a pending transcript. Right-click to choose a microphone, theme or brain and check speech status. The capsule hides while idle, with no recording or animation timer.
 
 Without a configured transcription provider, WinGlide uses the installed Windows Speech recognizer offline through native SAPI 5. Set `WINGLIDE_STT_PROVIDER=windows` to force it. Whisper-compatible endpoints (`WINGLIDE_STT_URL`), Groq, OpenAI and Gemini remain available. Transcript logging to stdout requires `WINGLIDE_LOG_TRANSCRIPTS=1`.
 

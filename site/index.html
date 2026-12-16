@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <link rel="preload" as="image" href="assets/demo-crates-poster.jpg" fetchpriority="high">
+  <script>
+    (() => {
+      const root = document.documentElement;
+      try {
+        const saved = localStorage.getItem("winglide-theme");
+        if (saved === "light" || saved === "dark") root.dataset.theme = saved;
+      } catch {
+        // Ignore storage failures in private browsing contexts.
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="styles.css">
+  <title>WinGlide — AI shouldn't hijack your mouse.</title>
+  <meta name="description" content="Automate Windows apps in the background while your cursor stays free — open-source Rust MCP and voice orb for Windows 10/11.">
+  <meta name="theme-color" content="#FAFBFD" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#090B10" media="(prefers-color-scheme: dark)">
+  <link rel="canonical" href="https://lkkisme.github.io/winglide/">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="WinGlide — AI shouldn't hijack your mouse.">
+  <meta property="og:description" content="Automate Windows apps in the background while your cursor stays free — or hold Alt+Q to steer by voice.">
+  <meta property="og:url" content="https://lkkisme.github.io/winglide/">
+  <meta property="og:image" content="https://lkkisme.github.io/winglide/og-image.png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta property="og:image:alt" content="WinGlide pearl voice orb and background Windows automation">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="WinGlide — AI shouldn't hijack your mouse.">
+  <meta name="twitter:description" content="Automate Windows apps in the background while your cursor stays free — or hold Alt+Q to steer by voice.">
+  <meta name="twitter:image" content="https://lkkisme.github.io/winglide/og-image.png">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "WinGlide",
+    "url": "https://lkkisme.github.io/winglide/",
+    "operatingSystem": "Windows 10, Windows 11",
+    "applicationCategory": "DeveloperApplication",
+    "softwareVersion": "0.1.4",
+    "fileSize": "3.89 MiB",
+    "license": "https://github.com/Lkkisme/winglide/blob/main/LICENSE-MIT",
+    "downloadUrl": "https://github.com/Lkkisme/winglide/releases/latest/download/winglide-win32-x64.exe",
+    "codeRepository": "https://github.com/Lkkisme/winglide",
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+  }
+  </script>
+  <script src="app.js" defer fetchpriority="low"></script>
+</head>
+<body id="top">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <svg width="0" height="0" aria-hidden="true" class="symbols">
+    <defs>
+      <g id="copy"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M12 4V3a1 1 0 0 0-1-1H4a2 2 0 0 0-2 2v8a1 1 0 0 0 1 1h1"/></g>
+      <path id="check" d="m3 10 5 5 9-10"/>
+    </defs>
+  </svg>
+  <span id="copy-live" class="sr-only" role="status" aria-live="polite"></span>
+  <header class="site-header">
+    <div class="container navbar">
+      <a class="brand" href="#top"><img src="favicon.svg" width="22" height="22" alt="">WinGlide <span class="version">v0.1.4</span></a>
+      <button type="button" id="nav-toggle" aria-label="Toggle navigation" aria-controls="primary-nav" aria-expanded="false">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 20 20"><path d="M2 5h16M2 10h16M2 15h16"/></svg>
+      </button>
+      <nav id="primary-nav" aria-label="Primary">
+        <a href="#demo">Demo</a><a href="#modes">Modes</a><a href="#benchmarks">Benchmarks</a><a href="#install">Install</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="github" href="https://github.com/Lkkisme/winglide" aria-label="GitHub">
+          <svg width="18" height="18" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <path d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.49c-2.23.48-2.7-.95-2.7-.95-.36-.92-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.81.06 1.23.83 1.23.83.72 1.23 1.88.88 2.34.67.07-.52.28-.88.51-1.08-1.78-.2-3.65-.89-3.65-3.96 0-.87.31-1.59.83-2.15-.08-.2-.36-1.01.08-2.12 0 0 .67-.22 2.2.82a7.7 7.7 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.11.16 1.92.08 2.12.52.56.83 1.28.83 2.15 0 3.08-1.88 3.75-3.66 3.95.29.25.54.74.54 1.49v2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0Z"/>
+          </svg><span>GitHub</span>
+        </a>
+        <button type="button" id="theme-toggle" aria-label="Dark theme" aria-pressed="false">
+          <svg class="icon moon" aria-hidden="true" viewBox="0 0 20 20"><path d="M17.7 12A8 8 0 0 1 8 2.3 8 8 0 1 0 17.7 12Z"/></svg>
+          <svg class="icon sun" aria-hidden="true" viewBox="0 0 20 20"><circle cx="10" cy="10" r="4"/><path d="M10 1v2m0 14v2M1 10h2m14 0h2M4 4l1 1m10 10 1 1M4 16l1-1M15 5l1-1"/></svg>
+        </button>
+        <a class="button button-primary" href="https://github.com/Lkkisme/winglide/releases/latest/download/winglide-win32-x64.exe">Download</a>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="container hero-content">
+        <h1 id="hero-title">AI shouldn't hijack <span class="hero-accent">your mouse.</span></h1>
+        <p class="hero-subtitle">Automate Windows apps in the background while your cursor stays free — or hold <kbd>Alt+Q</kbd> to steer by voice.</p>
+        <div class="hero-actions">
+          <a class="button button-primary" href="https://github.com/Lkkisme/winglide/releases/latest/download/winglide-win32-x64.exe">
+            <svg width="18" height="18" viewBox="0 0 18 18" fill="currentColor" aria-hidden="true"><path d="M0 0h8v8H0zm10 0h8v8h-8zM0 10h8v8H0zm10 0h8v8h-8z"/></svg>
+            <span>Download for Windows</span><span class="metric">x64 · 3.89 MiB</span>
+          </a>
+          <button type="button" class="button button-secondary" data-copy="agent-code">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 20 20"><use href="#copy"/></svg>
+            <span data-copy-label>Copy Agent Install Prompt</span>
+          </button>
+        </div>
+        <div class="release-links">
+          <a href="https://github.com/Lkkisme/winglide/releases/latest/download/winglide-win32-arm64.exe">ARM64 (<span class="metric">3.51 MiB</span>)</a>
+          <a href="https://github.com/Lkkisme/winglide/releases/latest/download/winglide-win32-x64.mcpb">Claude Desktop (.mcpb)</a>
+          <a href="https://github.com/Lkkisme/winglide/releases/latest/download/SHA256SUMS.txt">SHA256SUMS</a>
+          <a href="https://github.com/Lkkisme/winglide#license">MIT / Apache-2.0</a>
+        </div>
+      </div>
+      <figure id="demo" class="showcase">
+        <div class="demo-window">
+          <div class="window-titlebar">
+            <span class="gliding-pill"><img src="favicon.svg" width="16" height="16" alt="">Gliding · <span class="metric">0 px</span> cursor drift</span>
+            <div role="tablist" aria-label="Product demonstrations" id="demo-tabs" class="tablist">
+              <button type="button" role="tab" id="tab-crates" aria-selected="true" aria-controls="demo-panel" tabindex="0"
+                data-src="assets/demo-crates.mp4" data-poster="assets/demo-crates-poster.jpg"
+                data-caption="1× unedited capture · Left: human mouse orbiting a 3D Three.js scene · Right: WinGlide searching tiny-skia in Edge via background UI Automation.">crates.io Search</button>
+              <button type="button" role="tab" id="tab-tictactoe" aria-selected="false" aria-controls="demo-panel" tabindex="-1"
+                data-src="assets/demo-tictactoe.mp4" data-poster="assets/demo-tictactoe-poster.jpg"
+                data-caption="1× unedited capture · Left: human mouse orbiting 3D Tokyo · Right: WinGlide winning Google Tic-Tac-Toe in 4 background moves.">4-Move Tic-Tac-Toe Win</button>
+            </div>
+            <div class="window-actions">
+              <button type="button" id="video-toggle" aria-label="Pause demonstration" aria-controls="hero-video">
+                <svg width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true"><path class="play" d="M4 2v12l10-6Z"/><path class="pause" d="M3 2h3v12H3zm7 0h3v12h-3z"/></svg>
+              </button>
+              <svg aria-hidden="true" width="84" height="16" viewBox="0 0 84 16" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M3 8h10"/><rect x="36" y="3" width="10" height="10" rx="1"/><path d="M70 3l10 10M80 3L70 13"/></svg>
+            </div>
+          </div>
+          <div id="demo-panel" role="tabpanel" aria-labelledby="tab-crates" tabindex="0">
+            <video id="hero-video" muted loop playsinline preload="metadata" width="1600" height="900" src="assets/demo-crates.mp4" poster="assets/demo-crates-poster.jpg" aria-describedby="demo-caption">
+              Your browser does not support embedded video.
+            </video>
+          </div>
+        </div>
+        <p id="video-status" role="status" aria-live="polite"></p>
+        <figcaption id="demo-caption" aria-live="polite">1× unedited capture · Left: human mouse orbiting a 3D Three.js scene · Right: WinGlide searching tiny-skia in Edge via background UI Automation.</figcaption>
+      </figure>
+    </section>
+
+    <section class="container section" id="modes" aria-labelledby="modes-title">
+      <div class="mode-tools">
+        <p class="eyebrow">Three native modes</p>
+        <button type="button" id="media-toggle" aria-expanded="true" aria-controls="background guide voice">Hide animated previews</button>
+      </div>
+      <h2 id="modes-title">Glide in the background, guide visually, or steer by voice.</h2>
+      <div class="mode-grid">
+        <article class="mode-card">
+          <img id="background" src="assets/mode_background.gif" width="640" height="400" loading="lazy" decoding="async" alt="Background automation completes Export PDF while the human cursor remains in the editor.">
+          <h3>Background Gliding <code>bind_bg</code></h3>
+          <p>Automates supported UI Automation controls (<code>PrintWindow</code> / WGC capture + readback-verified typing) while your cursor stays yours.</p>
+        </article>
+        <article class="mode-card">
+          <img id="guide" src="assets/mode_guide.gif" width="640" height="400" loading="lazy" decoding="async" alt="A curved Coach arrow guides the user to the next control without clicking it.">
+          <h3>Guide Mode <code>--mode guide</code></h3>
+          <p>Draws curved Coach arrows and callouts with capture exclusion requested by default, while blocking all clicks, typing, and launches.</p>
+        </article>
+        <article class="mode-card">
+          <img id="voice" src="assets/mode_voice.gif" width="640" height="400" loading="lazy" decoding="async" alt="The pearl voice capsule expands with a waveform as a spoken instruction is routed.">
+          <h3>Voice &amp; Steer Orb <kbd>Alt+Q</kbd></h3>
+          <p>Hold <kbd>Alt+Q</kbd> to talk or quick-tap to lock, using offline Windows Speech by default and routing tasks to Ollama, BYOK, Codex CLI, or Claude Code.</p>
+        </article>
+      </div>
+      <div class="orb-bar">
+        <div class="orb-intro">
+          <h3>Try the voice orb feel</h3>
+          <p id="orb-help">Hold the button below (or focus &amp; hold Space) to preview the spring-summon capsule. Quick tap locks hands-free; Esc cancels.</p>
+        </div>
+        <div class="orb-preview" id="orb-preview" data-state="idle">
+          <div class="orb-stage" aria-hidden="true">
+            <div class="orb-capsule"><span class="orb-hint">Alt+Q</span><span class="waveform"><i></i><i></i><i></i><i></i><i></i></span></div>
+          </div>
+          <span id="orb-status" role="status" aria-live="polite" aria-atomic="true">Idle · Hidden at rest</span>
+          <button type="button" id="orb-trigger" class="button button-secondary" aria-describedby="orb-help orb-status" aria-pressed="false">Hold or Tap Alt+Q Demo</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="container section" id="benchmarks" aria-labelledby="benchmarks-title">
+      <p class="eyebrow">Honest boundaries</p>
+      <h2 id="benchmarks-title">Measured on unmodified Windows 11 apps (v0.1.2).</h2>
+      <div class="table-scroll" role="region" aria-labelledby="benchmarks-title" tabindex="0">
+        <table>
+          <caption class="sr-only">Background automation results on six unmodified Windows 11 applications measured on v0.1.2</caption>
+          <thead>
+            <tr><th scope="col">Windows 11 App</th><th scope="col">Action Tested</th><th scope="col">Background Mode</th><th scope="col">Cursor Moved</th><th scope="col">Latency</th><th scope="col">Notes</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Windows 11 Notepad</th><td>Text entry (76 chars)</td><td>Pass (background_uia)</td><td>0 px</td><td>96 ms</td><td>0 focus-steal ticks (true silent write)</td></tr>
+            <tr><th scope="row">Windows 11 Calculator</th><td>Click 7 × 6 = (4/4 buttons)</td><td>Pass (background_uia)</td><td>0 px</td><td>252–300 ms</td><td>WinUI briefly self-activates (~90–110 ms), then restores</td></tr>
+            <tr><th scope="row">Windows 11 File Explorer</th><td>Toolbar click (68 tags)</td><td>Pass (background_uia)</td><td>0 px</td><td>499 ms</td><td>Auto-restores foreground after brief self-activation</td></tr>
+            <tr><th scope="row">Microsoft Edge</th><td>crates.io search, Tic-Tac-Toe, Falstad</td><td>Pass (background_uia)</td><td>0 px</td><td>193–1079 ms</td><td>Standard web UIA inputs, links, buttons &amp; menus; auto-restores foreground if Edge self-activates</td></tr>
+            <tr><th scope="row">Microsoft Excel</th><td>Ribbon tab / Formula bar</td><td>Ribbon: Pass · Formula: Fallback</td><td>0 px (Ribbon)</td><td>512 ms (Ribbon)</td><td>Custom cells/formula bar use guarded flash-and-restore</td></tr>
+            <tr><th scope="row">Visual Studio Code</th><td>Sidebar tab click (Electron)</td><td>Opt-in fallback</td><td>Flash-and-restore</td><td>1.62 s</td><td>Includes 900 ms amber warning; move mouse to cancel</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="section-note">For foreground visual loops on 4K displays, WinGlide can crop 1:1 to changed regions after the first step when they fit within one-third of the screen, keeping small UI labels legible for local 7B/8B models.</p>
+    </section>
+
+    <section class="container section" id="install" aria-labelledby="install-title">
+      <p class="eyebrow">Quick setup</p>
+      <h2 id="install-title">Connect any MCP client or run standalone.</h2>
+      <div class="install-panel">
+        <div class="tablist" id="install-tabs" role="tablist" aria-label="Installation options">
+          <button type="button" role="tab" id="tab-agent" aria-controls="panel-agent" aria-selected="true" tabindex="0">Ask AI Agent</button>
+          <button type="button" role="tab" id="tab-init" aria-controls="panel-init" aria-selected="false" tabindex="-1">MCP Client Init</button>
+          <button type="button" role="tab" id="tab-offline" aria-controls="panel-offline" aria-selected="false" tabindex="-1">10s Offline Demo &amp; Orb</button>
+          <button type="button" role="tab" id="tab-ollama" aria-controls="panel-ollama" aria-selected="false" tabindex="-1">Local Ollama Only</button>
+        </div>
+        <div id="panel-agent" role="tabpanel" aria-labelledby="tab-agent" tabindex="0">
+          <div class="code-toolbar">
+            <button type="button" data-copy="agent-code"><svg class="icon" aria-hidden="true" viewBox="0 0 20 20"><use href="#copy"/></svg><span data-copy-label>Copy</span></button>
+          </div>
+          <pre tabindex="0"><code id="agent-code">Read https://raw.githubusercontent.com/Lkkisme/winglide/main/SKILL.md and install WinGlide on this Windows PC.</code></pre>
+          <p>Paste into Claude Code, Codex CLI, Cursor, or VS Code to download and configure WinGlide automatically.</p>
+        </div>
+        <div id="panel-init" role="tabpanel" aria-labelledby="tab-init" tabindex="0" hidden>
+          <div class="code-toolbar">
+            <button type="button" data-copy="init-code"><svg class="icon" aria-hidden="true" viewBox="0 0 20 20"><use href="#copy"/></svg><span data-copy-label>Copy</span></button>
+          </div>
+          <pre tabindex="0"><code id="init-code">Rename-Item -LiteralPath .\winglide-win32-x64.exe -NewName winglide.exe
+.\winglide.exe init all</code></pre>
+          <p>Auto-registers Claude Desktop (incl. MSIX), Claude Code, Codex CLI, Cursor, and VS Code with .bak backups.</p>
+        </div>
+        <div id="panel-offline" role="tabpanel" aria-labelledby="tab-offline" tabindex="0" hidden>
+          <div class="code-toolbar">
+            <button type="button" data-copy="offline-code"><svg class="icon" aria-hidden="true" viewBox="0 0 20 20"><use href="#copy"/></svg><span data-copy-label>Copy</span></button>
+          </div>
+          <pre tabindex="0"><code id="offline-code">.\winglide-win32-x64.exe demo</code></pre>
+          <p>Double-clicking the downloaded .exe runs the same 10-second offline demo with no network or API key. Start the voice orb separately with <code>.\winglide-win32-x64.exe orb</code>; standalone tasks require a local Ollama model, API key, or signed-in CLI.</p>
+        </div>
+        <div id="panel-ollama" role="tabpanel" aria-labelledby="tab-ollama" tabindex="0" hidden>
+          <div class="code-toolbar">
+            <button type="button" data-copy="ollama-code"><svg class="icon" aria-hidden="true" viewBox="0 0 20 20"><use href="#copy"/></svg><span data-copy-label>Copy</span></button>
+          </div>
+          <pre tabindex="0"><code id="ollama-code">$env:WINGLIDE_PROVIDER = "ollama"
+$env:WINGLIDE_LOCAL_ONLY = "1"
+$env:OLLAMA_HOST = "http://127.0.0.1:11434"
+$env:WINGLIDE_OLLAMA_MODEL = "qwen2.5vl:7b"
+.\winglide-win32-x64.exe orb</code></pre>
+          <p>Blocks remote providers and CLI routing inside WinGlide and pairs with offline Windows SAPI 5 speech recognition. Start WinGlide or restart your MCP client from this same shell (or set these variables in your MCP config) so it inherits <code>WINGLIDE_LOCAL_ONLY=1</code>; this governs WinGlide itself, not your MCP client's own data handling.</p>
+        </div>
+      </div>
+      <div class="compatibility">Works with:
+        <ul><li>Claude Desktop</li><li>Claude Code</li><li>OpenAI Codex</li><li>Cursor</li><li>VS Code</li><li>Ollama</li><li>OpenAI</li><li>Anthropic</li><li>Gemini</li><li>Groq STT</li><li>OpenAI-compatible</li></ul>
+      </div>
+    </section>
+
+    <section class="container section" id="safety" aria-labelledby="safety-title">
+      <h2 id="safety-title">Transparent by architecture.</h2>
+      <figure class="architecture-frame">
+        <a href="assets/architecture.svg" aria-label="Open the full-size WinGlide architecture diagram">
+          <img src="assets/architecture.svg" width="1280" height="640" loading="lazy" decoding="async" alt="Screen capture and voice input feed the MCP and standalone brain, with review confirmation and user-controlled emergency stops.">
+        </a>
+      </figure>
+      <div class="safety-grid">
+        <article class="safety-card">
+          <h3>Review Mode by Default</h3>
+          <p>Confirms background launches and recognized high-risk actions (Delete, Pay, Export, Overwrite). Press <kbd>Enter</kbd> to approve or <kbd>Esc</kbd> to cancel.</p>
+        </article>
+        <article class="safety-card">
+          <h3>Double-<kbd>Esc</kbd> Hard Stop</h3>
+          <p>Moving your mouse cancels a pending 900 ms takeover; Double-<kbd>Esc</kbd> halts automation until you restart. Input hooks never log or transmit keystrokes.</p>
+        </article>
+        <article class="safety-card">
+          <h3>Password &amp; <kbd>Win+V</kbd> Privacy</h3>
+          <p>Refuses automated typing into detected password fields and excludes transactional paste from Windows Clipboard History.</p>
+        </article>
+        <article class="safety-card">
+          <h3>Sigstore Provenance &amp; Zero Telemetry</h3>
+          <p>Runs at standard user privilege with zero bundled analytics. Binaries are currently unsigned; verify every release with <code>gh attestation verify winglide-win32-x64.exe --repo Lkkisme/winglide</code> and <a href="https://github.com/Lkkisme/winglide/releases/latest/download/SHA256SUMS.txt">SHA256SUMS.txt</a>.</p>
+        </article>
+      </div>
+    </section>
+  </main>
+  <footer class="site-footer">
+    <div class="container">
+      <span><img src="favicon.svg" width="18" height="18" alt="">WinGlide v0.1.4 · MIT / Apache-2.0</span>
+      <nav aria-label="Resources">
+        <a href="https://github.com/Lkkisme/winglide">GitHub</a>
+        <a href="https://github.com/Lkkisme/winglide/releases">Releases</a>
+        <a href="https://github.com/Lkkisme/winglide/blob/main/README_CN.md" lang="zh-Hans">中文文档</a>
+        <a href="https://github.com/Lkkisme/winglide/blob/main/SKILL.md">SKILL.md</a>
+        <a href="https://github.com/Lkkisme/winglide/blob/main/SECURITY.md">Security</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>
