@@ -2478,6 +2478,10 @@ pub fn tool_definitions() -> Vec<Value> {
                     "ttl_ms": { "type": "integer" },
                     "dismissible": { "type": "boolean" },
                     "tag_id": { "type": "integer" },
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" },
+                    "width": { "type": "integer" },
+                    "height": { "type": "integer" },
                     "label": { "type": "string" }
                 }
             }

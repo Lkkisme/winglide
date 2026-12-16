@@ -2,7 +2,7 @@
   "manifest_version": "0.2",
   "name": "winglide",
   "display_name": "WinGlide — Native Windows Desktop Agent",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Windows desktop automation MCP server with UI Automation, visual guidance, background capture, and optional voice steering.",
   "author": {
     "name": "Lkkisme",

@@ -70,8 +70,8 @@ WinGlide 支持 Windows 10/11，使用 Windows UI Automation、`PrintWindow`、W
 
 | 后台滑行（`bind_bg`） | 教练引导（`--mode guide`） | 语音改道（`Alt+Q`） |
 | :---: | :---: | :---: |
-| <img src="docs/mode_background.gif" alt="后台滑行模式：鼠标留在 main.rs，后台文档静默完成导出" width="100%" /> | <img src="docs/mode_guide.gif" alt="教练引导模式：蓝色发光弯箭头指向 Export PDF，只指路不误点" width="100%" /> | <img src="docs/mode_voice.gif" alt="语音改道模式：按住 Alt+Q 弹出珍珠白磨砂声波胶囊实时纠偏" width="100%" /> |
-| 优先在后台操控受支持控件，物理鼠标全程归你自由使用。 | 仅绘制弯曲教练箭头与批注气泡，阻止点击与状态修改。 | 在已配置转写的 `winglide_fast_loop` 运行中按住 `Alt+Q` 开口改道。 |
+| <img src="docs/mode_background.gif" alt="后台滑行模式：鼠标留在 main.rs，后台文档静默完成导出" width="100%" /> | <img src="docs/mode_guide.gif" alt="教练引导模式：蓝色发光弯箭头指向 Export PDF，只指路不误点" width="100%" /> | <img src="docs/mode_voice.gif" alt="语音改道模式：轻按 Alt+Q 开始录音，再按一次发送，珍珠白磨砂胶囊实时显示麦克风状态" width="100%" /> |
+| 优先在后台操控受支持控件，物理鼠标全程归你自由使用。 | 仅绘制弯曲教练箭头与批注气泡，阻止点击与状态修改。 | 轻按 `Alt+Q` 开始录音，再按一次发送语音纠偏指令，适用于已配置转写的 `winglide_fast_loop` 会话。 |
 
 **优先通过受支持的 UI Automation 控件在后台操作。**
 用 `bind_bg` 绑定窗口后，可对支持的控件执行点击、滚动、菜单导航和输入回读。具体支持程度因应用和控件而异。
@@ -84,7 +84,10 @@ WinGlide 绘制箭头和说明，通过 `WDA_EXCLUDEFROMCAPTURE` 请求排除浮
 每步上传整张缩放 4K 截屏既浪费视觉 Token，又会让本地的 `7B/8B` Ollama 模型看不清 10 号字。在不绑定后台窗口的前台 `winglide_fast_loop` 首步之后，WinGlide 会读取显卡 DXGI 脏矩形，在屏幕变化面积不足三分之一时只把变化区域按 1:1 原生像素裁出；同时 `winglide_snapshot` 独立支持按 `since_epoch` 返回控件增量差异。
 
 **珍珠白液态磨砂玻璃语音光球（`winglide orb`）。**
-在已配置语音转写且 `winglide_fast_loop` 运行期间，按住 `Alt+Q` 开口改指令、松手发送，或短按一次免提连说（按 `Esc` 取消）。基于 Windows 11 原生 `HostBackdropBrush` + Direct2D 与事件驱动 WASAPI，默认珍珠白磨砂玻璃（自动跟随系统浅色/深色主题），待机自动停掉渲染定时器与音频流。转写支持本机 Whisper 兼容服务（`WINGLIDE_STT_URL`）、Groq、OpenAI 或 Gemini。
+
+WinGlide 常驻 Windows 右下角系统托盘，待机时完全隐藏悬浮胶囊，不遮挡浏览器标签页。轻按 `Alt+Q` 或左键单击托盘图标开始录音，再按或单击一次停止并发送；按 `Esc` 取消。右键单击托盘图标可查看麦克风及语音转写配置，或退出光球。
+
+录音期间，胶囊实时显示麦克风活动和转写状态。配置语音转写后，可向正在运行的 `winglide_fast_loop` 会话发送纠偏指令。支持本机 Whisper 兼容服务（`WINGLIDE_STT_URL`）、Groq（`GROQ_API_KEY`）、OpenAI 或 Gemini。基于 Windows 原生 Composition、Direct2D/DirectWrite 与事件驱动 WASAPI，自动跟随系统浅色/深色主题，待机时停止录音和动画定时器。
 
 ---
 
@@ -178,7 +181,7 @@ WinGlide 会将按软件沉淀的轻量操作笔记与可复用 Rhai 片段保�
 
 ## 构建溯源与代码签名
 
-当前 Windows 发布版本尚未进行 Authenticode 签名，提供 GitHub Sigstore 构建溯源证明。重命名前运行 `gh attestation verify winglide-win32-x64.exe --repo Lkkisme/winglide` 核验，重命名后请改用 `winglide.exe`。[SignPath Foundation](https://signpath.org/) 的免费开源代码签名仍在等待接入，因此 Windows SmartScreen 可能显示未知发布者提示。详见[安全与签名策略](SECURITY.md#code-signing-policy)。
+当前 Windows 发布版本尚未进行 Authenticode 签名，因此 Windows SmartScreen 可能显示未知发布者提示。请通过 GitHub Sigstore 构建溯源证明及发布页提供的 `SHA256SUMS.txt` 校验文件。重命名前运行 `gh attestation verify winglide-win32-x64.exe --repo Lkkisme/winglide` 核验，重命名后请改用 `winglide.exe`。详见[安全与签名策略](SECURITY.md#code-signing-policy)。
 
 ## 开源协议
 
