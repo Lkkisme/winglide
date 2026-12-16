@@ -21,7 +21,7 @@
 
 ## 实机演示
 
-<img src="docs/demo_preview.gif" alt="WinGlide 1 倍速真实软件分屏实拍：左侧浏览器前景阅读，右侧 Windows 11 计算器与 Edge 后台自动操作且零抢鼠标" width="100%" />
+<img src="docs/demo_preview.gif" alt="WinGlide 1 倍速真实软件分屏实拍：左侧 Chrome 前景阅读，右侧 Windows 11 计算器（短暂自激活约 90–110 ms 后自动恢复原前景）与 Edge 后台自动操作，鼠标零移动" width="100%" />
 
 ### 真实 Windows 11 主流软件实测边界（v0.1.2，零改装原版应用）
 
@@ -42,18 +42,18 @@
 
 ## 10 秒离线试玩
 
-从上方下载可执行文件，放入空目录。在该目录打开 PowerShell，使用已安装并登录的 GitHub CLI 核验 x64 构建溯源。核验需要联网，演示本身无需联网或 API Key。
+从上方下载可执行文件放入空目录，直接运行离线演示（无需联网或 API Key）：
 
 ```powershell
-gh attestation verify .\winglide-win32-x64.exe --repo Lkkisme/winglide
-if ($? -and $LASTEXITCODE -eq 0) { Rename-Item -LiteralPath .\winglide-win32-x64.exe -NewName winglide.exe -ErrorAction Stop; .\winglide.exe demo } else { throw "构建溯源核验失败" }
+Rename-Item -LiteralPath .\winglide-win32-x64.exe -NewName winglide.exe -ErrorAction Stop
+.\winglide.exe demo
 ```
 
-ARM64 用户请将两行中的文件名替换为 `winglide-win32-arm64.exe`。也可以对照发布页的 [SHA256SUMS.txt](https://github.com/Lkkisme/winglide/releases/latest/download/SHA256SUMS.txt) 核验文件。
+ARM64 用户请将文件名替换为 `winglide-win32-arm64.exe`。如需在运行前核验 GitHub Sigstore 构建溯源或校验和（可选，需联网），参见文末[构建溯源与代码签名](#构建溯源与代码签名)或 [SHA256SUMS.txt](https://github.com/Lkkisme/winglide/releases/latest/download/SHA256SUMS.txt)。
 
-**也可以直接双击。** 核验完成后双击可执行文件；无参数且连接交互式控制台时，WinGlide 会启动离线演示，结束后按 Enter 退出。通过管道输入或指定 `--stdio` 时则启动 MCP 服务。
+**也可以直接双击。** 无参数且连接交互式控制台时，WinGlide 会启动离线演示，结束后按 Enter 退出；通过管道输入或指定 `--stdio` 时则启动 MCP 服务。
 
-本地演练窗口会演示教练箭头、后台输入、`Alt+Q` 版本号围栏拦截过期回复和 `900 ms` 琥珀色接管倒计时（可移动鼠标取消）。
+本地演练窗口会演示教练箭头、后台输入、`Alt+Q` 修订围栏（Revision Fence）自动丢弃过期的在途决策，以及 `900 ms` 琥珀色接管倒计时（移动鼠标即可取消）。
 
 ```powershell
 .\winglide.exe orb               # 启动顶部珍珠白磨砂玻璃语音/改道光球
@@ -62,7 +62,7 @@ ARM64 用户请将两行中的文件名替换为 `winglide-win32-arm64.exe`。�
 
 录制 `demo` 或 `orb` 时加 `--demo-visible-in-capture`，即可让默认防录屏的浮层和光球入镜。
 
-**实测发布体积：** v0.1.2 x64 实测约 `3.68 MiB`（v0.1.1 ARM64 基线 `3.30 MiB`）。无需 Python、Node 或 Electron。当前 Windows 发布版本尚未进行 Authenticode 签名，提供 GitHub Sigstore 构建溯源证明，SignPath Foundation 免费开源签名仍在等待接入。
+**实测 v0.1.2 发布体积：** x64 为 `3.67 MiB`、ARM64 为 `3.31 MiB`（单独立可执行文件，无需 Python、Node 或 Electron）。
 
 ## 核心特性
 
@@ -135,6 +135,28 @@ $env:WINGLIDE_OLLAMA_MODEL = "qwen2.5vl:7b"
 请确保 MCP 服务继承以上变量：从当前终端重启图形客户端，或在客户端中显式配置服务环境。本地模式的语音转写需另设回环地址 `WINGLIDE_STT_URL`。本地限制不约束 MCP 客户端自身的数据处理。
 
 如改用云端视觉服务，请先取消上述两项锁定，再配置 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY` 或 `GEMINI_API_KEY`。云端语音转写支持 Groq（`GROQ_API_KEY`）、OpenAI 或 Gemini。
+
+---
+
+## 11 个 MCP 工具
+
+| 工具 | 作用 |
+| :--- | :--- |
+| `winglide_windows` | 枚举窗口、绑定后台窗口（`bind_bg`）、后台启动（`launch_bg`，`review` 模式需确认）、解绑或聚焦 |
+| `winglide_snapshot` | Set-of-Mark `[1]..[N]` 标号截图 + 紧凑 UIA 控件表 + 增量差异（`since_epoch`） |
+| `winglide_click` | 后台优先 UIA 点击或原生菜单触发，支持显式开启前台回退 |
+| `winglide_type` | 带回读校验的后台文本输入，或不污染 `Win+V` 历史的事务型剪贴板粘贴 |
+| `winglide_scroll_hotkey` | UIA `ScrollPattern` 滚动或快捷键发送 |
+| `winglide_wait_change` | 等待 DXGI 硬件脏矩形或后台窗口像素变化 |
+| `winglide_pipeline` | 单次 MCP 请求批量执行最多 32 步桌面操作 |
+| `winglide_overlay` | 绘制防录屏弯曲教练箭头、光环、边框、批注气泡或雷达高亮 |
+| `winglide_run_script` | 运行无网络/无文件权限的 Rhai 剧本（含 4 槽 SHA-256 `LoopGuard`）与 `APP.md` 经验脚本 |
+| `winglide_fast_loop` | 基于 DXGI 1:1 脏矩形裁剪与 BYOK / 本地 Ollama 的视觉闭环执行 |
+| `winglide_status` | 读取当前信任模式、绑定窗口、人工让权 / 双击 `Esc` 状态与视觉通道配置 |
+
+## 应用剧本（`APP.md`）
+
+WinGlide 会将按软件沉淀的轻量操作笔记与可复用 Rhai 片段保存在 `%LOCALAPPDATA%\winglide\playbooks\app\<exe>__<class>\APP.md`（写入时自动脱敏密钥与邮箱）。内置示例参见 [`playbooks/examples/`](playbooks/examples/)（含 `Notepad`、`Calculator` 与 `Excel`）。
 
 ## 卸载
 
