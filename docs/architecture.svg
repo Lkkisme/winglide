@@ -70,7 +70,7 @@
     <path class="icon" stroke="#6366F1" d="M69 385 V391 M74 381 V395 M80 377 V399 M86 381 V395 M91 385 V391"/>
     <text class="heading" x="112" y="395">Voice &amp; Steer Orb</text>
     <text class="body" x="63" y="436">
-      <tspan x="63">Hold Alt+Q to redirect mid-flight.</tspan>
+      <tspan x="63">Tap Alt+Q to speak. Tap again to send.</tspan>
       <tspan x="63" dy="23">Pearl frosted glass, local Whisper</tspan>
       <tspan x="63" dy="23">or cloud STT.</tspan>
     </text>
@@ -116,8 +116,8 @@
     </g>
     <text class="heading" x="976" y="191">Safety Gate</text>
     <text class="body" x="924" y="224">
-      <tspan x="924">Rules, passwords, and your yes</tspan>
-      <tspan x="924" dy="21">before anything risky.</tspan>
+      <tspan x="924">Review confirms launches and</tspan>
+      <tspan x="924" dy="21">recognized high-risk actions.</tspan>
     </text>
     <rect x="924" y="258" width="296" height="42" rx="16" fill="#FFFBEB" stroke="#F59E0B" stroke-opacity="0.42"/>
     <circle cx="944" cy="279" r="8" fill="none" stroke="#FDE68A" stroke-width="2.5"/>
@@ -135,9 +135,9 @@
     </g>
     <text class="heading" x="976" y="395">You Stay in Charge</text>
     <text class="body" x="924" y="432">
-      <tspan x="924">Double-Esc kills everything</tspan>
-      <tspan x="924" dy="21">immediately. Move your mouse</tspan>
-      <tspan x="924" dy="21">and WinGlide yields.</tspan>
+      <tspan x="924">Double-Esc stops further actions.</tspan>
+      <tspan x="924" dy="21">Move your mouse to cancel a</tspan>
+      <tspan x="924" dy="21">pending takeover.</tspan>
     </text>
     <text x="924" y="496" fill="#64748B" font-size="12.5">
       <tspan x="924">3.84 MiB single Rust .exe · Zero telemetry</tspan>
