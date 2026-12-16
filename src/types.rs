@@ -183,6 +183,9 @@ pub struct TagNativeIdentity {
     /// Optional nearest enclosing panel / heading / row label for disambiguating controls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
+    /// True when UI Automation reports `IsPassword` or the control class identifies a password box.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_password: bool,
 }
 
 fn is_zero_u16(v: &u16) -> bool {
@@ -579,6 +582,8 @@ pub struct EnrichedUiNode {
     pub value_preview: Option<String>,
     #[serde(default)]
     pub expanded: Option<bool>,
+    #[serde(default)]
+    pub is_password: bool,
 }
 
 impl From<UiElement> for EnrichedUiNode {
@@ -590,6 +595,7 @@ impl From<UiElement> for EnrichedUiNode {
             pattern_mask: 0,
             value_preview: None,
             expanded: None,
+            is_password: false,
         }
     }
 }

@@ -19,10 +19,21 @@ jobs:
           fetch-depth: 0
 
       - name: Run Gitleaks full-history scan
-        uses: gitleaks/gitleaks-action@v2
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITLEAKS_CONFIG: .gitleaks.toml
+          GITLEAKS_VERSION: "8.24.3"
+        run: |
+          set -euo pipefail
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          curl -fsSL "$base/$archive" -o "$RUNNER_TEMP/$archive"
+          (
+            cd "$RUNNER_TEMP"
+            echo "9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c  $archive" | sha256sum --check --strict -
+            tar -xzf "$archive" gitleaks
+          )
+          "$RUNNER_TEMP/gitleaks" version
+          "$RUNNER_TEMP/gitleaks" detect --source . --config .gitleaks.toml --log-opts="--all" --redact --verbose
 
       - name: Run release hygiene check
         shell: pwsh

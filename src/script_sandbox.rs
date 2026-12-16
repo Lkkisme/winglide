@@ -104,6 +104,8 @@ pub struct ScriptRunOutcome {
 
 pub fn new_sandbox_engine() -> Engine {
     let mut engine = Engine::new();
+    engine.on_print(|_| {});
+    engine.on_debug(|_, _, _| {});
     engine.set_max_operations(MAX_SCRIPT_OPERATIONS);
     engine.set_max_call_levels(24);
     engine.set_max_expr_depths(32, 32);
@@ -443,6 +445,12 @@ pub fn run_sandbox_script<H: ScriptHostBridge>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sandbox_output_does_not_disrupt_evaluation() {
+        let engine = new_sandbox_engine();
+        assert_eq!(engine.eval::<rhai::INT>(r#"print("hello"); debug("x"); 42"#).unwrap(), 42);
+    }
+
     use super::*;
     use crate::types::{Point, Rect};
 

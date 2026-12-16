@@ -9,7 +9,7 @@
 //! - **Anthropic Messages API** (`ANTHROPIC_API_KEY`)
 //! - **Google Gemini API** (`GEMINI_API_KEY`)
 //!
-//! Zero undocumented consumer OAuth endpoints, zero bundled telemetry, zero heavy async runtimes.
+//! Zero bundled telemetry and minimal runtime dependencies.
 
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
@@ -60,14 +60,28 @@ impl ByokProvider {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ByokEndpointConfig {
     pub provider: ByokProvider,
     pub base_url: String,
+    #[serde(skip_serializing)]
     pub api_key: String,
     pub model: String,
     pub strong_model: Option<String>,
     pub fallback_model: Option<String>,
+}
+
+impl std::fmt::Debug for ByokEndpointConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let key = if self.api_key.is_empty() { "" } else { "[REDACTED]" };
+        f.debug_struct("ByokEndpointConfig")
+            .field("provider", &self.provider)
+            .field("api_key", &key)
+            .field("model", &self.model)
+            .field("strong_model", &self.strong_model)
+            .field("fallback_model", &self.fallback_model)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ByokEndpointConfig {
@@ -79,21 +93,45 @@ impl ByokEndpointConfig {
         model_override: Option<&str>,
         strong_model_override: Option<&str>,
     ) -> WinglideResult<Self> {
-        let env_non_empty = |k: &str| {
-            std::env::var(k)
-                .ok()
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty())
-        };
+        Self::resolve(provider_override, model_override, strong_model_override, |k| std::env::var(k).ok())
+    }
 
-        let explicit_prov = provider_override
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .or_else(|| env_non_empty("WINGLIDE_PROVIDER"));
-
-        let provider = if let Some(p) = explicit_prov {
-            ByokProvider::from_arg(&p)?
+    fn resolve(
+        provider_override: Option<&str>,
+        model_override: Option<&str>,
+        strong_model_override: Option<&str>,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> WinglideResult<Self> {
+        let env_non_empty = |k: &str| env(k).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+        let local_only = local_only_enabled(env_non_empty("WINGLIDE_LOCAL_ONLY").as_deref());
+        let pinned = env_non_empty("WINGLIDE_PROVIDER").as_deref().map(ByokProvider::from_arg).transpose()?;
+        let requested = provider_override.map(str::trim).filter(|s| !s.is_empty())
+            .map(ByokProvider::from_arg).transpose()?;
+        if let (Some(server), Some(caller)) = (pinned, requested) {
+            if server != caller {
+                return Err(WinglideError::VisionError(format!(
+                    "provider is pinned to {}; caller override is not permitted", server.as_str()
+                )));
+            }
+        }
+        let explicit = pinned.or(requested);
+        let base = env_non_empty("WINGLIDE_BASE_URL");
+        let provider = if local_only {
+            if base.as_deref().is_some_and(|url| !is_loopback_url(url)) {
+                return Err(WinglideError::VisionError(
+                    "WINGLIDE_LOCAL_ONLY requires a loopback WINGLIDE_BASE_URL".into(),
+                ));
+            }
+            match explicit {
+                Some(ByokProvider::Ollama) => ByokProvider::Ollama,
+                None | Some(ByokProvider::OpenAiCompat) if base.is_some() => ByokProvider::OpenAiCompat,
+                None => ByokProvider::Ollama,
+                _ => return Err(WinglideError::VisionError(
+                    "WINGLIDE_LOCAL_ONLY permits only Ollama or a configured loopback OpenAI-compatible endpoint".into(),
+                )),
+            }
+        } else if let Some(provider) = explicit {
+            provider
         } else if env_non_empty("WINGLIDE_API_KEY").is_some()
             || env_non_empty("OPENAI_API_KEY").is_some()
         {
@@ -122,14 +160,23 @@ impl ByokEndpointConfig {
 
         match provider {
             ByokProvider::OpenAiCompat => {
+                let raw_base = if local_only {
+                    base.ok_or_else(|| WinglideError::VisionError("local operation requires WINGLIDE_BASE_URL".into()))?
+                } else {
+                    base.or_else(|| env_non_empty("OPENAI_BASE_URL"))
+                        .unwrap_or_else(|| "https://api.openai.com/v1/chat/completions".into())
+                };
+                let base_url = normalize_openai_chat_url(&raw_base);
+                let loopback = is_loopback_url(&base_url);
+                if local_only && !loopback {
+                    return Err(WinglideError::VisionError(
+                        "WINGLIDE_LOCAL_ONLY rejects non-loopback endpoints".into(),
+                    ));
+                }
                 let api_key = env_non_empty("WINGLIDE_API_KEY")
-                    .or_else(|| env_non_empty("OPENAI_API_KEY"))
+                    .or_else(|| if loopback { None } else { env_non_empty("OPENAI_API_KEY") })
                     .unwrap_or_default();
-                let base_url = env_non_empty("WINGLIDE_BASE_URL")
-                    .or_else(|| env_non_empty("OPENAI_BASE_URL"))
-                    .unwrap_or_else(|| "https://api.openai.com/v1/chat/completions".to_string());
-                let base_url = normalize_openai_chat_url(&base_url);
-                if api_key.is_empty() && !is_loopback_url(&base_url) {
+                if api_key.is_empty() && !loopback {
                     return Err(WinglideError::VisionError(
                         "OPENAI_API_KEY or WINGLIDE_API_KEY is required for non-local endpoints"
                             .into(),
@@ -140,7 +187,7 @@ impl ByokEndpointConfig {
                     .filter(|s| !s.is_empty())
                     .map(str::to_string)
                     .or_else(|| env_non_empty("WINGLIDE_MODEL"))
-                    .unwrap_or_else(|| "gpt-4.1-mini".to_string());
+                    .unwrap_or_else(|| "gpt-6-luna".to_string());
                 Ok(Self {
                     provider,
                     base_url,
@@ -154,6 +201,9 @@ impl ByokEndpointConfig {
                 let host = env_non_empty("OLLAMA_HOST")
                     .unwrap_or_else(|| "http://127.0.0.1:11434".to_string());
                 let base_url = normalize_openai_chat_url(&host);
+                if local_only && !is_loopback_url(&base_url) {
+                    return Err(WinglideError::VisionError("WINGLIDE_LOCAL_ONLY rejects non-loopback OLLAMA_HOST".into()));
+                }
                 let model = model_override
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
@@ -182,7 +232,7 @@ impl ByokEndpointConfig {
                     .filter(|s| !s.is_empty())
                     .map(str::to_string)
                     .or_else(|| env_non_empty("WINGLIDE_MODEL"))
-                    .unwrap_or_else(|| "claude-sonnet-4-20250514".to_string());
+                    .unwrap_or_else(|| "claude-sonnet-5-5".to_string());
                 Ok(Self {
                     provider,
                     base_url,
@@ -203,7 +253,14 @@ impl ByokEndpointConfig {
                     .filter(|s| !s.is_empty())
                     .map(str::to_string)
                     .or_else(|| env_non_empty("WINGLIDE_MODEL"))
-                    .unwrap_or_else(|| "gemini-2.5-flash".to_string());
+                    .unwrap_or_else(|| "gemini-3.5-flash-lite".to_string());
+                validate_gemini_model_id(&model)?;
+                if let Some(ref sm) = strong_model {
+                    validate_gemini_model_id(sm)?;
+                }
+                if let Some(ref fm) = fallback_model {
+                    validate_gemini_model_id(fm)?;
+                }
                 Ok(Self {
                     provider,
                     base_url: base_url.trim_end_matches('/').to_string(),
@@ -215,6 +272,21 @@ impl ByokEndpointConfig {
             }
         }
     }
+}
+
+pub(crate) fn validate_gemini_model_id(model: &str) -> WinglideResult<&str> {
+    let trimmed = model.trim();
+    if trimmed.is_empty()
+        || trimmed.contains("..")
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(WinglideError::InvalidArgument(format!(
+            "invalid Gemini model identifier '{model}'"
+        )));
+    }
+    Ok(trimmed)
 }
 
 fn normalize_openai_chat_url(raw: &str) -> String {
@@ -331,11 +403,34 @@ fn parse_data_url(url: &str) -> Option<(&str, &str)> {
     Some((mime, data))
 }
 
-fn is_loopback_url(url: &str) -> bool {
-    let low = url.to_ascii_lowercase();
-    low.starts_with("http://127.0.0.1")
-        || low.starts_with("http://localhost")
-        || low.starts_with("http://[::1]")
+pub(crate) fn is_loopback_url(raw: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw.trim()) else { return false };
+    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        None => false,
+    }
+}
+
+pub(crate) fn local_only_enabled(value: Option<&str>) -> bool {
+    value.is_some_and(|raw| {
+        let v = raw.trim();
+        v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes")
+    })
+}
+
+fn chat_payload(provider: ByokProvider, model: &str, messages: &[serde_json::Value]) -> serde_json::Value {
+    let mut payload = serde_json::json!({
+        "model": model, "messages": messages, "response_format": { "type": "json_object" },
+    });
+    if provider == ByokProvider::Ollama {
+        payload["temperature"] = serde_json::json!(0.0);
+    }
+    payload
 }
 
 static SHARED_HTTP_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
@@ -343,6 +438,8 @@ static SHARED_HTTP_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 fn shared_http_agent() -> &'static ureq::Agent {
     SHARED_HTTP_AGENT.get_or_init(|| {
         ureq::AgentBuilder::new()
+            .try_proxy_from_env(false)
+            .redirects(0)
             .timeout_connect(Duration::from_secs(10))
             .timeout_read(Duration::from_secs(180))
             .timeout_write(Duration::from_secs(25))
@@ -589,12 +686,7 @@ pub fn post_byok_fast_turn(
     let agent = shared_http_agent();
     match cfg.provider {
         ByokProvider::OpenAiCompat | ByokProvider::Ollama => {
-            let payload = serde_json::json!({
-                "model": model,
-                "messages": session.messages(),
-                "temperature": 0.0,
-                "response_format": { "type": "json_object" },
-            });
+            let payload = chat_payload(cfg.provider, model, session.messages());
             let mut req = agent
                 .post(&cfg.base_url)
                 .set("Content-Type", "application/json");
@@ -607,6 +699,9 @@ pub fn post_byok_fast_turn(
                     cfg.provider.as_str()
                 ))
             })?;
+            if resp.status() >= 300 {
+                return Err(WinglideError::VisionError(format!("unexpected HTTP status {}", resp.status())));
+            }
             let val: serde_json::Value = resp.into_json().map_err(|e| {
                 WinglideError::VisionError(format!("invalid JSON response: {e}"))
             })?;
@@ -651,6 +746,12 @@ pub fn post_byok_fast_turn(
                 .set("Content-Type", "application/json")
                 .send_json(payload)
                 .map_err(|e| WinglideError::VisionError(format!("anthropic request failed: {e}")))?;
+            if resp.status() >= 300 {
+                return Err(WinglideError::VisionError(format!(
+                    "unexpected anthropic HTTP status {}",
+                    resp.status()
+                )));
+            }
             let val: serde_json::Value = resp.into_json().map_err(|e| {
                 WinglideError::VisionError(format!("invalid anthropic JSON: {e}"))
             })?;
@@ -679,7 +780,8 @@ pub fn post_byok_fast_turn(
         ByokProvider::Gemini => {
             // Authenticate strictly via the official `x-goog-api-key` header (never URL query
             // string) so HTTP error diagnostics never leak the user's API key.
-            let url = format!("{}/models/{}:generateContent", cfg.base_url, model);
+            let safe_model = validate_gemini_model_id(model)?;
+            let url = format!("{}/models/{}:generateContent", cfg.base_url, safe_model);
             let gemini_contents = build_gemini_contents(session.messages());
             let payload = serde_json::json!({
                 "systemInstruction": { "parts": [{ "text": FAST_LOOP_SYSTEM_PROMPT }] },
@@ -695,6 +797,12 @@ pub fn post_byok_fast_turn(
                 .set("Content-Type", "application/json")
                 .send_json(payload)
                 .map_err(|e| WinglideError::VisionError(format!("gemini request failed: {e}")))?;
+            if resp.status() >= 300 {
+                return Err(WinglideError::VisionError(format!(
+                    "unexpected gemini HTTP status {}",
+                    resp.status()
+                )));
+            }
             let val: serde_json::Value = resp.into_json().map_err(|e| {
                 WinglideError::VisionError(format!("invalid gemini JSON: {e}"))
             })?;
@@ -725,6 +833,45 @@ pub fn post_byok_fast_turn(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn endpoint_policy_and_credentials() {
+        let resolve = |provider, vars: &[(&str, &str)]| {
+            ByokEndpointConfig::resolve(provider, None, None, |key| {
+                vars.iter().find(|(k, _)| *k == key).map(|(_, v)| v.to_string())
+            })
+        };
+        let local = ("WINGLIDE_LOCAL_ONLY", "1");
+        let cloud = ("OPENAI_API_KEY", "secret-value");
+        let pin = ("WINGLIDE_PROVIDER", "ollama");
+        for vars in [[local, cloud], [pin, cloud]] {
+            assert!(matches!(resolve(Some("openai"), &vars), Err(WinglideError::VisionError(_))));
+        }
+        assert!(resolve(Some("local"), &[pin]).is_ok());
+        for key in ["OLLAMA_HOST", "WINGLIDE_BASE_URL"] {
+            assert!(resolve(None, &[local, (key, "https://localhost.example")]).is_err());
+        }
+        assert!(resolve(None, &[local, ("WINGLIDE_PROVIDER", "gemini")]).is_err());
+        let cfg = resolve(None, &[("WINGLIDE_LOCAL_ONLY", "TRUE"), cloud]).unwrap();
+        assert_eq!(cfg.provider, ByokProvider::Ollama);
+        assert!(cfg.api_key.is_empty());
+        for url in ["http://127.0.0.2", "https://localhost", "http://[::1]:8080"] {
+            let cfg = resolve(None, &[("WINGLIDE_LOCAL_ONLY", "YeS"), ("WINGLIDE_BASE_URL", url), cloud]).unwrap();
+            assert_eq!(cfg.provider, ByokProvider::OpenAiCompat);
+            assert!(cfg.api_key.is_empty());
+        }
+        for url in ["http://user@localhost", "http://127.0.0.1.example", "ftp://localhost", "bad"] {
+            assert!(!is_loopback_url(url));
+        }
+        let cfg = resolve(None, &[cloud]).unwrap();
+        assert!(!format!("{cfg:?}").contains("secret-value"));
+        assert!(serde_json::to_value(&cfg).unwrap().get("api_key").is_none());
+        assert_eq!(cfg.model, "gpt-6-luna");
+        assert_eq!(resolve(None, &[("ANTHROPIC_API_KEY", "dummy")]).unwrap().model, "claude-sonnet-5-5");
+        assert_eq!(resolve(None, &[("GEMINI_API_KEY", "dummy")]).unwrap().model, "gemini-3.5-flash-lite");
+        assert_eq!(ByokEndpointConfig::resolve(Some("local"), Some("override"), None, |_| None).unwrap().model, "override");
+        assert!(chat_payload(cfg.provider, "m", &[]).get("temperature").is_none());
+        assert_eq!(chat_payload(ByokProvider::Ollama, "m", &[])["temperature"], 0.0);
+    }
     use super::*;
 
     #[test]
@@ -823,5 +970,10 @@ mod tests {
         assert!(gem[0].to_string().contains("Export quarterly report"));
         assert_eq!(gem[1]["role"], "model");
         assert!(gem[2].to_string().contains("Step 2"));
+
+        assert!(validate_gemini_model_id("gemini-3.5-flash-lite").is_ok());
+        assert!(validate_gemini_model_id("../tunedModels?pageSize=1#").is_err());
+        assert!(validate_gemini_model_id("models/foo").is_err());
+        assert!(validate_gemini_model_id("  ").is_err());
     }
 }

@@ -330,7 +330,7 @@ impl SttProvider {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SttConfig {
     pub provider: SttProvider,
     pub endpoint_url: String,
@@ -338,94 +338,97 @@ pub struct SttConfig {
     pub model: String,
 }
 
+impl std::fmt::Debug for SttConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let key = if self.api_key.is_empty() { "" } else { "[REDACTED]" };
+        f.debug_struct("SttConfig")
+            .field("provider", &self.provider)
+            .field("api_key", &key)
+            .field("model", &self.model)
+            .finish_non_exhaustive()
+    }
+}
+
 impl SttConfig {
     /// Auto-discover speech-to-text endpoint from standard environment variables:
     /// 1. `WINGLIDE_STT_URL` (local zero-cloud `whisper-server`/`speaches` or custom OpenAI-compat)
     /// 2. `GROQ_API_KEY` (`whisper-large-v3-turbo`, ~300ms latency)
     /// 3. `OPENAI_API_KEY` (`gpt-4o-mini-transcribe`)
-    /// 4. `GEMINI_API_KEY` (`gemini-2.5-flash` inline audio)
-    pub fn from_env() -> Option<Self> {
-        if let Ok(url) = std::env::var("WINGLIDE_STT_URL") {
-            let trimmed = url.trim().trim_end_matches('/').to_string();
-            if !trimmed.is_empty() {
-                let endpoint_url = if trimmed.ends_with("/audio/transcriptions") {
-                    trimmed
-                } else if trimmed.ends_with("/v1") {
-                    format!("{trimmed}/audio/transcriptions")
-                } else {
-                    format!("{trimmed}/v1/audio/transcriptions")
-                };
-                // Never leak `OPENAI_API_KEY` to custom/local `WINGLIDE_STT_URL` endpoints.
-                let api_key = std::env::var("WINGLIDE_STT_API_KEY").unwrap_or_default();
-                let model = std::env::var("WINGLIDE_STT_MODEL")
-                    .ok()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "whisper-1".into());
-                return Some(Self {
-                    provider: SttProvider::OpenAiCompat,
-                    endpoint_url,
-                    api_key,
-                    model,
-                });
+    /// 4. `GEMINI_API_KEY` (`gemini-3.5-flash-lite` inline audio)
+    pub fn from_env() -> WinglideResult<Option<Self>> {
+        Self::resolve(|k| std::env::var(k).ok())
+    }
+
+    fn resolve(env: impl Fn(&str) -> Option<String>) -> WinglideResult<Option<Self>> {
+        let local_only = crate::byok_client::local_only_enabled(env("WINGLIDE_LOCAL_ONLY").as_deref());
+        let nonempty = |k: &str| {
+            env(k)
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        };
+        let model = |default: &str| nonempty("WINGLIDE_STT_MODEL").unwrap_or_else(|| default.into());
+        let endpoint = |url: &str| {
+            let base = url.trim().trim_end_matches('/');
+            if base.ends_with("/audio/transcriptions") {
+                base.to_owned()
+            } else if base.ends_with("/v1") {
+                format!("{base}/audio/transcriptions")
+            } else {
+                format!("{base}/v1/audio/transcriptions")
             }
-        }
-        if let Ok(key) = std::env::var("GROQ_API_KEY") {
-            if !key.trim().is_empty() {
-                let model = std::env::var("WINGLIDE_STT_MODEL")
-                    .ok()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "whisper-large-v3-turbo".into());
-                return Some(Self {
-                    provider: SttProvider::Groq,
-                    endpoint_url: "https://api.groq.com/openai/v1/audio/transcriptions".into(),
-                    api_key: key.trim().to_string(),
-                    model,
-                });
+        };
+        if let Some(url) = nonempty("WINGLIDE_STT_URL") {
+            let endpoint_url = endpoint(&url);
+            if local_only && !crate::byok_client::is_loopback_url(&endpoint_url) {
+                return Err(WinglideError::VisionError(
+                    "WINGLIDE_LOCAL_ONLY requires a loopback WINGLIDE_STT_URL".into(),
+                ));
             }
+            // Never leak `OPENAI_API_KEY` to custom/local `WINGLIDE_STT_URL` endpoints.
+            return Ok(Some(Self {
+                provider: SttProvider::OpenAiCompat,
+                endpoint_url,
+                api_key: nonempty("WINGLIDE_STT_API_KEY").unwrap_or_default(),
+                model: model("whisper-1"),
+            }));
         }
-        if let Ok(key) = std::env::var("OPENAI_API_KEY") {
-            if !key.trim().is_empty() {
-                let base = std::env::var("OPENAI_BASE_URL")
-                    .ok()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "https://api.openai.com/v1".into());
-                let b = base.trim().trim_end_matches('/');
-                let endpoint_url = if b.ends_with("/audio/transcriptions") {
-                    b.to_string()
-                } else if b.ends_with("/v1") {
-                    format!("{b}/audio/transcriptions")
-                } else {
-                    format!("{b}/v1/audio/transcriptions")
-                };
-                let model = std::env::var("WINGLIDE_STT_MODEL")
-                    .ok()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "gpt-4o-mini-transcribe".into());
-                return Some(Self {
-                    provider: SttProvider::OpenAiCompat,
-                    endpoint_url,
-                    api_key: key.trim().to_string(),
-                    model,
-                });
-            }
+        if local_only {
+            return Ok(None);
         }
-        if let Ok(key) = std::env::var("GEMINI_API_KEY") {
-            if !key.trim().is_empty() {
-                let model = std::env::var("WINGLIDE_STT_MODEL")
-                    .ok()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "gemini-2.5-flash".into());
-                return Some(Self {
-                    provider: SttProvider::Gemini,
-                    endpoint_url: format!(
-                        "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-                    ),
-                    api_key: key.trim().to_string(),
-                    model,
-                });
-            }
+        if let Some(key) = nonempty("GROQ_API_KEY") {
+            return Ok(Some(Self {
+                provider: SttProvider::Groq,
+                endpoint_url: "https://api.groq.com/openai/v1/audio/transcriptions".into(),
+                api_key: key.trim().into(),
+                model: model("whisper-large-v3-turbo"),
+            }));
         }
-        None
+        if let Some(key) = nonempty("OPENAI_API_KEY") {
+            let base = nonempty("OPENAI_BASE_URL").unwrap_or_else(|| "https://api.openai.com/v1".into());
+            let endpoint_url = endpoint(&base);
+            let api_key = if crate::byok_client::is_loopback_url(&endpoint_url) {
+                String::new()
+            } else {
+                key.trim().into()
+            };
+            return Ok(Some(Self {
+                provider: SttProvider::OpenAiCompat,
+                endpoint_url,
+                api_key,
+                model: model("gpt-4o-mini-transcribe"),
+            }));
+        }
+        if let Some(key) = nonempty("GEMINI_API_KEY") {
+            let model = model("gemini-3.5-flash-lite");
+            crate::byok_client::validate_gemini_model_id(&model)?;
+            return Ok(Some(Self {
+                provider: SttProvider::Gemini,
+                endpoint_url: format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"),
+                api_key: key,
+                model,
+            }));
+        }
+        Ok(None)
     }
 }
 
@@ -433,6 +436,8 @@ fn shared_stt_agent() -> &'static ureq::Agent {
     static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
     AGENT.get_or_init(|| {
         ureq::AgentBuilder::new()
+            .try_proxy_from_env(false)
+            .redirects(0)
             .timeout_connect(Duration::from_secs(15))
             // Exceeds MAX_UTTERANCE_SECS (120s) + slow local CPU whisper-server latency.
             .timeout_read(Duration::from_secs(300))
@@ -480,6 +485,9 @@ pub fn transcribe_wav_bytes(cfg: &SttConfig, wav_bytes: &[u8]) -> WinglideResult
             let resp = req.send_bytes(&body).map_err(|e| {
                 WinglideError::IoError(format!("STT request failed ({}): {e}", cfg.provider.as_str()))
             })?;
+            if resp.status() >= 300 {
+                return Err(WinglideError::VisionError(format!("unexpected STT HTTP status {}", resp.status())));
+            }
             let val: Value = resp.into_json().map_err(|e| {
                 WinglideError::SerializationError(format!("parse STT JSON: {e}"))
             })?;
@@ -510,6 +518,12 @@ pub fn transcribe_wav_bytes(cfg: &SttConfig, wav_bytes: &[u8]) -> WinglideResult
                 .set("x-goog-api-key", &cfg.api_key)
                 .send_json(payload)
                 .map_err(|e| WinglideError::IoError(format!("Gemini STT failed: {e}")))?;
+            if resp.status() >= 300 {
+                return Err(WinglideError::VisionError(format!(
+                    "unexpected Gemini STT HTTP status {}",
+                    resp.status()
+                )));
+            }
             let val: Value = resp.into_json().map_err(|e| {
                 WinglideError::SerializationError(format!("parse Gemini STT JSON: {e}"))
             })?;
@@ -922,6 +936,22 @@ mod win_wasapi {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn local_stt_policy() {
+        let resolve = |url: Option<&str>| SttConfig::resolve(|k| {
+            match k {
+                "WINGLIDE_LOCAL_ONLY" => Some("yes"),
+                "WINGLIDE_STT_URL" => url,
+                "WINGLIDE_STT_API_KEY" | "OPENAI_API_KEY" => Some("dummy-key"),
+                _ => None,
+            }.map(str::to_owned)
+        });
+        assert!(resolve(None).unwrap().is_none());
+        assert!(resolve(Some("https://example.org")).is_err());
+        let cfg = resolve(Some("http://localhost:9000")).unwrap().unwrap();
+        assert!(!format!("{cfg:?}").contains("dummy-key"));
+    }
+
     use super::*;
 
     #[test]

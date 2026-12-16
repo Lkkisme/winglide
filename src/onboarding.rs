@@ -156,77 +156,42 @@ pub fn merge_json_mcp_config(
         .ok_or_else(|| {
             WinglideError::SerializationError(format!("'{root_key}' must be a JSON object"))
         })?;
-    servers.insert(
-        "winglide".to_string(),
-        json!({
-            "command": exe_path,
-            "args": ["--stdio"]
-        }),
-    );
+    let mut entry = json!({ "command": exe_path, "args": ["--stdio"] });
+    if root_key == "servers" {
+        entry["type"] = json!("stdio");
+    }
+    servers.insert("winglide".into(), entry);
     serde_json::to_string_pretty(&doc)
         .map_err(|e| WinglideError::SerializationError(e.to_string()))
 }
 
-fn strip_toml_inline_comment(line: &str) -> &str {
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut escaped = false;
-    for (idx, ch) in line.char_indices() {
-        if in_double {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
-        } else if in_single {
-            if ch == '\'' {
-                in_single = false;
-            }
-        } else {
-            match ch {
-                '"' => in_double = true,
-                '\'' => in_single = true,
-                '#' => return line[..idx].trim(),
-                _ => {}
-            }
-        }
-    }
-    line.trim()
-}
-
-pub fn merge_codex_toml_config(existing_raw: Option<&str>, exe_path: &str) -> String {
-    let escaped = exe_path.replace('\\', "\\\\");
-    let block = format!(
-        "\n[mcp_servers.winglide]\ncommand = \"{escaped}\"\nargs = [\"--stdio\"]\n"
-    );
-    let base = existing_raw.unwrap_or("");
-    let mut out = String::new();
-    let mut skipping = false;
-    for line in base.lines() {
-        let header = strip_toml_inline_comment(line);
-        let is_table_header = header.starts_with('[') && header.ends_with(']');
-        if is_table_header {
-            let inner = header.trim_matches(|c| c == '[' || c == ']').trim();
-            if inner == "mcp_servers.winglide" || inner.starts_with("mcp_servers.winglide.") {
-                skipping = true;
-                continue;
-            }
-            if skipping {
-                skipping = false;
-            }
-        }
-        if !skipping {
-            out.push_str(line);
-            out.push('\n');
-        }
-    }
-    if out.trim().is_empty() {
-        block.trim_start().to_string()
+pub fn merge_codex_toml_config(existing_raw: Option<&str>, exe_path: &str) -> WinglideResult<String> {
+    let mut doc = existing_raw
+        .unwrap_or("")
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| {
+            WinglideError::SerializationError(format!("existing Codex TOML config is invalid: {e}"))
+        })?;
+    let servers_item = doc.entry("mcp_servers").or_insert_with(|| {
+        let mut table = toml_edit::Table::new();
+        table.set_implicit(true);
+        toml_edit::Item::Table(table)
+    });
+    let mut entry = toml_edit::Table::new();
+    entry.insert("command", toml_edit::value(exe_path));
+    let mut args = toml_edit::Array::new();
+    args.push("--stdio");
+    entry.insert("args", toml_edit::value(args));
+    if let Some(inline) = servers_item.as_inline_table_mut() {
+        inline.insert("winglide", toml_edit::Value::InlineTable(entry.into_inline_table()));
+    } else if let Some(servers) = servers_item.as_table_like_mut() {
+        servers.insert("winglide", toml_edit::Item::Table(entry));
     } else {
-        format!("{}{}", out.trim_end(), block)
+        return Err(WinglideError::SerializationError(
+            "'mcp_servers' must be a TOML table".into(),
+        ));
     }
+    Ok(doc.to_string())
 }
 
 pub fn run_init(which: &str, dry_run: bool) -> WinglideResult<Value> {
@@ -257,7 +222,7 @@ pub fn run_init(which: &str, dry_run: bool) -> WinglideResult<Value> {
             ConfigFormat::JsonVsCodeServers => {
                 merge_json_mcp_config(existing.as_deref(), &exe, "servers")?
             }
-            ConfigFormat::TomlCodex => merge_codex_toml_config(existing.as_deref(), &exe),
+            ConfigFormat::TomlCodex => merge_codex_toml_config(existing.as_deref(), &exe)?,
         };
         if !dry_run {
             if let Some(parent) = t.path.parent() {
@@ -291,6 +256,84 @@ pub fn run_init(which: &str, dry_run: bool) -> WinglideResult<Value> {
         "executable": exe,
         "configured_count": updated.len(),
         "clients": updated,
+    }))
+}
+
+pub fn remove_json_mcp_config(raw: &str, root_key: &str) -> WinglideResult<Option<String>> {
+    if raw.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut doc: Value = serde_json::from_str(raw).map_err(|e| {
+        WinglideError::SerializationError(format!("existing JSON config is invalid: {e}"))
+    })?;
+    let root = doc.as_object_mut().ok_or_else(|| {
+        WinglideError::SerializationError("root JSON config must be an object".into())
+    })?;
+    let Some(item) = root.get_mut(root_key) else { return Ok(None) };
+    let servers = item.as_object_mut().ok_or_else(|| {
+        WinglideError::SerializationError(format!("'{root_key}' must be a JSON object"))
+    })?;
+    if servers.remove("winglide").is_none() {
+        return Ok(None);
+    }
+    serde_json::to_string_pretty(&doc).map(Some)
+        .map_err(|e| WinglideError::SerializationError(e.to_string()))
+}
+
+pub fn remove_codex_toml_config(raw: &str) -> WinglideResult<Option<String>> {
+    let mut doc = raw.parse::<toml_edit::DocumentMut>().map_err(|e| {
+        WinglideError::SerializationError(format!("existing Codex TOML config is invalid: {e}"))
+    })?;
+    let Some(item) = doc.get_mut("mcp_servers") else { return Ok(None) };
+    let servers = item.as_table_like_mut().ok_or_else(|| {
+        WinglideError::SerializationError("'mcp_servers' must be a TOML table".into())
+    })?;
+    if servers.remove("winglide").is_none() {
+        return Ok(None);
+    }
+    Ok(Some(doc.to_string()))
+}
+
+pub fn run_uninstall(target: &str, dry_run: bool) -> WinglideResult<Value> {
+    use std::io::Write;
+    let mut removed = Vec::new();
+    for t in discover_init_targets(target)? {
+        let io_error = |e| WinglideError::IoError(format!("uninstall {}: {e}", t.path.display()));
+        if !t.path.try_exists().map_err(io_error)? {
+            continue;
+        }
+        let raw = std::fs::read_to_string(&t.path).map_err(io_error)?;
+        let next = match t.format {
+            ConfigFormat::JsonMcpServers => remove_json_mcp_config(&raw, "mcpServers")?,
+            ConfigFormat::JsonVsCodeServers => remove_json_mcp_config(&raw, "servers")?,
+            ConfigFormat::TomlCodex => remove_codex_toml_config(&raw)?,
+        };
+        let Some(next) = next else { continue };
+        let mut backup = t.path.with_extension("bak");
+        let mut index = 0;
+        while backup.try_exists().map_err(io_error)? {
+            index += 1;
+            backup = t.path.with_extension(format!("{index}.bak"));
+        }
+        if !dry_run {
+            let mut file = std::fs::File::create_new(&backup).map_err(io_error)?;
+            file.write_all(raw.as_bytes()).map_err(io_error)?;
+            file.sync_all().map_err(io_error)?;
+            std::fs::write(&t.path, next).map_err(io_error)?;
+        }
+        removed.push(json!({
+            "client": t.name, "path": t.path, "backup": backup,
+            "backup_created": !dry_run, "dry_run": dry_run,
+        }));
+    }
+    let mut cleanup_paths = Vec::new();
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        cleanup_paths.push(PathBuf::from(local).join("winglide"));
+    }
+    cleanup_paths.push(std::env::temp_dir().join("winglide"));
+    Ok(json!({
+        "ok": true, "dry_run": dry_run, "removed_count": removed.len(),
+        "clients": removed, "remaining_cleanup_paths": cleanup_paths,
     }))
 }
 
@@ -622,7 +665,7 @@ mod win_demo {
             arbiter,
             "WinGlide Sandbox",
             0,
-            1_400,
+            crate::overlay::DEFAULT_TAKEOVER_WARN_MS,
             false,
         ) {
             Ok(_guard) => {
@@ -653,6 +696,41 @@ mod win_demo {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn json_registration_round_trip() {
+        for key in ["servers", "mcpServers"] {
+            let original = json!({key: {"other":{}, "winglide_extra":{}}, "setting":42});
+            let merged = merge_json_mcp_config(Some(&original.to_string()), "app", key).unwrap();
+            let doc: Value = serde_json::from_str(&merged).unwrap();
+            let mut expected = json!({"command":"app", "args":["--stdio"]});
+            if key == "servers" { expected["type"] = json!("stdio"); }
+            assert_eq!(doc[key]["winglide"], expected);
+            let next = remove_json_mcp_config(&merged, key).unwrap().unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&next).unwrap(), original);
+            assert!(remove_json_mcp_config(&next, key).unwrap().is_none());
+        }
+        assert!(remove_json_mcp_config("   \n", "servers").unwrap().is_none());
+        for bad in ["{", "[]", r#"{"servers":false}"#] {
+            assert!(remove_json_mcp_config(bad, "servers").is_err());
+        }
+    }
+
+    #[test]
+    fn codex_removal_is_structural() {
+        let raw = "note = '''\n[mcp_servers.winglide]\n'''\n[mcp_servers.'winglide'.env]\nKEY='gone'\n[mcp_servers.winglide_extra]\n# keep\nx=1\n";
+        let next = remove_codex_toml_config(raw).unwrap().unwrap();
+        assert!(next.contains("# keep") && next.contains("winglide_extra") && next.contains("[mcp_servers.winglide]"));
+        assert!(!next.contains("gone"));
+        assert!(remove_codex_toml_config(&next).unwrap().is_none());
+        for raw in ["mcp_servers.winglide.command='gone'", "mcp_servers={winglide={},other={}}"] {
+            let next = remove_codex_toml_config(raw).unwrap().unwrap();
+            assert!(!next.contains("winglide"));
+            assert!(remove_codex_toml_config(&next).unwrap().is_none());
+        }
+        assert!(remove_codex_toml_config("[bad").is_err());
+        assert!(remove_codex_toml_config("mcp_servers=1").is_err());
+    }
+
     use super::*;
 
     #[test]
@@ -668,14 +746,33 @@ mod tests {
     #[test]
     fn merge_codex_toml_updates_idempotently() {
         let prev = "model = \"gpt-5\"\n\n[mcp_servers.winglide] # desktop agent\ncommand = \"old.exe\"\nargs = []\n\n[mcp_servers.playwright] # web agent\ncommand = \"npx\"\n";
-        let next = merge_codex_toml_config(Some(prev), r"C:\Tools\winglide.exe");
+        let next = merge_codex_toml_config(Some(prev), r"C:\Tools\winglide.exe").unwrap();
         assert!(
             next.contains("[mcp_servers.playwright] # web agent"),
             "trailing comment on following header must not wipe user config: {next}"
         );
         assert!(next.contains("command = \"npx\""));
-        assert!(next.contains(r#"command = "C:\\Tools\\winglide.exe""#));
+        let parsed = next.parse::<toml_edit::DocumentMut>().unwrap();
+        assert_eq!(
+            parsed["mcp_servers"]["winglide"]["command"].as_str(),
+            Some(r"C:\Tools\winglide.exe")
+        );
+        assert_eq!(
+            parsed["mcp_servers"]["winglide"]["args"][0].as_str(),
+            Some("--stdio")
+        );
         assert_eq!(next.matches("[mcp_servers.winglide]").count(), 1);
+        let inline = merge_codex_toml_config(
+            Some("mcp_servers = { other = {}, winglide = { command = \"old\" } }\n"),
+            r"C:\Tools\winglide.exe",
+        )
+        .unwrap();
+        let inline_doc = inline.parse::<toml_edit::DocumentMut>().unwrap();
+        assert!(inline.contains("other = {}"));
+        assert_eq!(
+            inline_doc["mcp_servers"]["winglide"]["command"].as_str(),
+            Some(r"C:\Tools\winglide.exe")
+        );
     }
 
     #[test]

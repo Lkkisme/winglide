@@ -28,6 +28,10 @@ jobs:
         shell: pwsh
         run: ./scripts/check_release.ps1
 
+      - name: Run Clippy
+        shell: pwsh
+        run: cargo clippy --locked --all-targets -- -W dead_code -W unused
+
       - name: Run unit & integration tests
         shell: pwsh
         run: cargo test --locked

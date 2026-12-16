@@ -23,20 +23,20 @@
 
   <!-- Header -->
   <text x="44" y="54" fill="#0F172A" font-family="Segoe UI, system-ui, sans-serif" font-size="28" font-weight="700" letter-spacing="-0.4">WinGlide</text>
-  <text x="180" y="54" fill="#475569" font-family="Segoe UI, system-ui, sans-serif" font-size="15.5" font-weight="500">Zero-focus Windows desktop MCP server, voice orb &amp; visual copilot in pure Rust</text>
+  <text x="180" y="54" fill="#475569" font-family="Segoe UI, system-ui, sans-serif" font-size="15.5" font-weight="500">Background-first Windows desktop MCP server, voice orb &amp; visual copilot in Rust</text>
 
   <!-- Crisp Light Glass Pills -->
   <rect x="44" y="72" width="152" height="28" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1"/>
-  <text x="120" y="90" text-anchor="middle" fill="#1E293B" font-family="Segoe UI, sans-serif" font-size="12" font-weight="600">&lt; 4.5 MB Single .exe</text>
+  <text x="120" y="90" text-anchor="middle" fill="#1E293B" font-family="Segoe UI, sans-serif" font-size="12" font-weight="600">~3.5 MiB Single .exe</text>
 
   <rect x="208" y="72" width="150" height="28" rx="14" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1"/>
-  <text x="283" y="90" text-anchor="middle" fill="#2563EB" font-family="Segoe UI, sans-serif" font-size="12" font-weight="600">Any Windows App</text>
+  <text x="283" y="90" text-anchor="middle" fill="#2563EB" font-family="Segoe UI, sans-serif" font-size="10.5" font-weight="600">Supported Windows Apps</text>
 
   <rect x="370" y="72" width="184" height="28" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1"/>
-  <text x="462" y="90" text-anchor="middle" fill="#1E293B" font-family="Segoe UI, sans-serif" font-size="12" font-weight="600">Zero Focus / Mouse Steal</text>
+  <text x="462" y="90" text-anchor="middle" fill="#1E293B" font-family="Segoe UI, sans-serif" font-size="12" font-weight="600">Background-First Control</text>
 
   <rect x="566" y="72" width="176" height="28" rx="14" fill="#FFFFFF" stroke="#BBF7D0" stroke-width="1"/>
-  <text x="654" y="90" text-anchor="middle" fill="#15803D" font-family="Segoe UI, sans-serif" font-size="12" font-weight="600">0.000% Idle Voice Orb</text>
+  <text x="654" y="90" text-anchor="middle" fill="#15803D" font-family="Segoe UI, sans-serif" font-size="12" font-weight="600">Event-Driven Voice Orb</text>
 
   <!-- Card 1: Clients & Voice -->
   <rect x="44" y="124" width="248" height="260" rx="16" fill="#FFFFFF" fill-opacity="0.92" stroke="#E2E8F0" stroke-width="1.2" filter="url(#softShadow)"/>
@@ -48,26 +48,26 @@
   <text x="64" y="266" fill="#15803D" font-family="Segoe UI, sans-serif" font-size="13" font-weight="600">Local Ollama / Whisper (offline)</text>
   <text x="64" y="292" fill="#2563EB" font-family="Segoe UI, sans-serif" font-size="13" font-weight="600">Hold Alt+Q to steer by voice</text>
   <rect x="64" y="318" width="208" height="42" rx="10" fill="#F1F5F9" stroke="#CBD5E1"/>
-  <text x="168" y="344" text-anchor="middle" fill="#0F172A" font-family="Consolas, monospace" font-size="12.5" font-weight="600">winglide init all</text>
+  <text x="168" y="344" text-anchor="middle" fill="#0F172A" font-family="Consolas, monospace" font-size="12.5" font-weight="600">.\winglide.exe init all</text>
 
   <!-- Connector 1 -->
   <path d="M 296 254 L 340 254" stroke="#2563EB" stroke-width="2.2" fill="none"/>
   <polygon points="338,248 350,254 338,260" fill="#2563EB"/>
 
-  <!-- Card 2: Pure-Rust Core -->
+  <!-- Card 2: Rust Core -->
   <rect x="354" y="124" width="408" height="260" rx="16" fill="#FFFFFF" fill-opacity="0.94" stroke="#BFDBFE" stroke-width="1.4" filter="url(#softShadow)"/>
   <rect x="354" y="124" width="408" height="4" rx="2" fill="url(#blueGrad)"/>
-  <text x="374" y="158" fill="#0F172A" font-family="Segoe UI, sans-serif" font-size="15.5" font-weight="700">2. WinGlide Pure-Rust Engine</text>
+  <text x="374" y="158" fill="#0F172A" font-family="Segoe UI, sans-serif" font-size="15.5" font-weight="700">2. WinGlide Rust Engine</text>
 
   <rect x="374" y="174" width="178" height="88" rx="12" fill="#F8FAFC" stroke="#E2E8F0"/>
-  <text x="388" y="198" fill="#2563EB" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">Zero-Focus Control</text>
-  <text x="388" y="220" fill="#475569" font-family="Segoe UI, sans-serif" font-size="11.5">Official UIA Patterns + Readback</text>
+  <text x="388" y="198" fill="#2563EB" font-family="Segoe UI, sans-serif" font-size="11.5" font-weight="700">Background-First Control</text>
+  <text x="388" y="220" fill="#475569" font-family="Segoe UI, sans-serif" font-size="10.5">Official UIA Patterns + Readback</text>
   <text x="388" y="238" fill="#475569" font-family="Segoe UI, sans-serif" font-size="11.5">PrintWindow + WGC Capture</text>
 
   <rect x="564" y="174" width="178" height="88" rx="12" fill="#F8FAFC" stroke="#E2E8F0"/>
   <text x="578" y="198" fill="#0F172A" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">DXGI Dirty-Rect ROI</text>
   <text x="578" y="220" fill="#475569" font-family="Segoe UI, sans-serif" font-size="11.5">Area &lt;= 1/3 -&gt; 1:1 Crop</text>
-  <text x="578" y="238" fill="#475569" font-family="Segoe UI, sans-serif" font-size="11.5">5-Turn Prefix Hot Cache</text>
+  <text x="578" y="238" fill="#475569" font-family="Segoe UI, sans-serif" font-size="11.5">5-Turn Context History</text>
 
   <rect x="374" y="274" width="178" height="88" rx="12" fill="#F8FAFC" stroke="#E2E8F0"/>
   <text x="388" y="298" fill="#D97706" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">White Liquid Glass UI</text>
@@ -92,9 +92,9 @@
   <text x="844" y="208" fill="#475569" font-family="Segoe UI, sans-serif" font-size="12">Curved arrows only, zero clicks</text>
 
   <text x="844" y="238" fill="#D97706" font-family="Segoe UI, sans-serif" font-size="13" font-weight="600">Review Mode (Default)</text>
-  <text x="844" y="256" fill="#475569" font-family="Segoe UI, sans-serif" font-size="12">Fail-closed Enter gate on Pay / Delete</text>
+  <text x="844" y="256" fill="#475569" font-family="Segoe UI, sans-serif" font-size="12">Confirmation for Flagged Actions</text>
 
-  <text x="844" y="286" fill="#15803D" font-family="Segoe UI, sans-serif" font-size="13" font-weight="600">Instant Human Yield (&lt; 30 ms)</text>
+  <text x="844" y="286" fill="#15803D" font-family="Segoe UI, sans-serif" font-size="13" font-weight="600">Human Input Yield</text>
   <text x="844" y="304" fill="#475569" font-family="Segoe UI, sans-serif" font-size="12">Move mouse or tap Esc twice</text>
 
   <text x="844" y="336" fill="#64748B" font-family="Segoe UI, sans-serif" font-size="12">Win+V clipboard history privacy</text>
