@@ -1,6 +1,6 @@
 ---
 name: winglide
-description: Install and configure WinGlide, a standalone ~3.7 MiB Rust Windows 10/11 desktop automation MCP server with UI Automation background control, capture-invisible visual Guide arrows, DXGI dirty-rect 1:1 crops, and a translucent liquid-glass voice orb.
+description: Install and configure WinGlide, a standalone ~3.7 MiB Rust Windows 10/11 desktop automation MCP server with UI Automation background control, visual Guide arrows (capture exclusion requested by default), DXGI dirty-rect 1:1 crops, and a translucent liquid-glass voice orb.
 ---
 
 # WinGlide — Agent Installation & Usage Guide (Windows 10/11)
@@ -46,7 +46,7 @@ To install into a single client only, pass `claude`, `claude-code`, `codex`, `cu
 ## 3. Core MCP Workflow Rules
 
 1. **Prefer background binding first**: Call `winglide_windows(action="list")` -> `winglide_windows(action="bind_bg", hwnd=...)` -> `winglide_snapshot(format="compact")` -> `winglide_click` / `winglide_type` / `winglide_scroll_hotkey`.
-2. **Respect Trust Modes**: Default mode is `review` (prompts the user with `Enter` confirmation for launches and high-risk labels like Delete/Pay/Export/Overwrite). Use `mode="guide"` when you only want to draw capture-invisible Coach arrows showing the user where to click.
+2. **Respect Trust Modes**: Default mode is `review` (prompts the user with `Enter` confirmation for launches and high-risk labels like Delete/Pay/Export/Overwrite). Use `mode="guide"` when you only want to draw Coach arrows (capture exclusion requested by default) showing the user where to click.
 3. **Never touch passwords**: WinGlide refuses detected password fields (`IsPassword` / masked bullets); ask the user to enter credentials manually.
-4. **Optional voice steering**: Users can run `winglide orb` (`Alt+Q` push-to-talk or tap-to-lock, `Esc` cancel) to steer in-flight sessions hands-free.
+4. **Optional voice steering**: Users can run `winglide orb` (`Alt+Q` push-to-talk or tap-to-lock, `Esc` cancel) to steer an active `winglide_fast_loop` session hands-free when voice transcription is configured.
 5. **Clean uninstall**: Run `winglide uninstall all` to remove only WinGlide entries from client configs (creating a `.bak` backup before editing).

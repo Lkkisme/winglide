@@ -1,102 +1,147 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 430" width="1120" height="430" role="img" aria-label="WinGlide Architecture">
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640"
+     role="img" aria-labelledby="title desc" font-family="Segoe UI Variable, Segoe UI, system-ui, sans-serif">
+  <title id="title">How WinGlide works</title>
+  <desc id="desc">Screen crops and UI Automation controls, together with voice steering, feed one MCP connection. Safety approval and immediate user control complete the feedback loop.</desc>
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#EEF5FE"/>
       <stop offset="52%" stop-color="#F8FAFC"/>
-      <stop offset="100%" stop-color="#F6F1FA"/>
+      <stop offset="100%" stop-color="#FDF2F0"/>
     </linearGradient>
-    <linearGradient id="blueGrad" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#2563EB"/>
-      <stop offset="100%" stop-color="#3B82F6"/>
-    </linearGradient>
-    <linearGradient id="emeraldGrad" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#16A34A"/>
-      <stop offset="100%" stop-color="#22C55E"/>
-    </linearGradient>
-    <filter id="softShadow" x="-8%" y="-8%" width="116%" height="122%">
-      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#0F172A" flood-opacity="0.06"/>
+    <radialGradient id="pearl" cx="32%" cy="24%" r="85%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="56%" stop-color="#EDE9FE"/>
+      <stop offset="100%" stop-color="#DBEAFE"/>
+    </radialGradient>
+    <filter id="shadow" x="-20%" y="-25%" width="140%" height="160%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#0F172A" flood-opacity="0.06"/>
     </filter>
+    <marker id="blueArrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M1 1 L7 4 L1 7" fill="none" stroke="#3B82F6" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="slateArrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M1 1 L7 4 L1 7" fill="none" stroke="#94A3B8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <style>
+      .card { fill: #FFFFFF; stroke: #E2E8F0; stroke-width: 1; filter: url(#shadow); }
+      .heading { fill: #0F172A; font-size: 20px; font-weight: 700; letter-spacing: -0.35px; }
+      .body { fill: #475569; font-size: 15px; }
+      .icon { fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+      .terminal { font-family: "Cascadia Mono", Consolas, "Liberation Mono", monospace; font-size: 13px; }
+    </style>
   </defs>
 
-  <rect width="1120" height="430" rx="22" fill="url(#bg)"/>
-  <rect x="1" y="1" width="1118" height="428" rx="21" fill="none" stroke="#DCE4F0" stroke-width="1.5"/>
+  <rect width="1280" height="640" fill="url(#bg)"/>
+  <text x="40" y="61" fill="#0F172A" font-size="38" font-weight="700" letter-spacing="-0.8">How WinGlide works</text>
+  <text x="40" y="96" fill="#475569" font-size="17">Official Windows UI Automation and DXGI dirty-rect crops — fast, local, and hands-off.</text>
 
-  <!-- Header -->
-  <text x="44" y="54" fill="#0F172A" font-family="Segoe UI, system-ui, sans-serif" font-size="28" font-weight="700" letter-spacing="-0.4">WinGlide</text>
-  <text x="180" y="54" fill="#475569" font-family="Segoe UI, system-ui, sans-serif" font-size="15.5" font-weight="500">Background-first Windows desktop MCP server, voice orb &amp; visual copilot in Rust</text>
+  <!-- Connections and feedback loop -->
+  <g fill="none" stroke="#3B82F6" stroke-width="2" stroke-linecap="round" marker-end="url(#blueArrow)">
+    <path d="M382 234 C400 234 400 264 418 264"/>
+    <path d="M382 438 C400 438 400 408 418 408"/>
+    <path d="M862 264 C880 264 880 234 898 234"/>
+    <path d="M862 408 C880 408 880 438 898 438"/>
+  </g>
+  <g fill="none" stroke="#94A3B8" stroke-width="2" stroke-dasharray="5 7" stroke-linecap="round">
+    <path d="M1072 536 V562 Q1072 584 1050 584 H822"/>
+    <path d="M458 584 H38 Q16 584 16 562 V256 Q16 234 34 234" marker-end="url(#slateArrow)"/>
+  </g>
+  <text x="640" y="589" text-anchor="middle" fill="#64748B" font-size="14" font-weight="500">Fresh dirty-rect frames + UIA epoch diffs</text>
 
-  <!-- Crisp Light Glass Pills -->
-  <rect x="44" y="72" width="152" height="28" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1"/>
-  <text x="120" y="90" text-anchor="middle" fill="#1E293B" font-family="Segoe UI, sans-serif" font-size="12" font-weight="600">~3.7 MiB Single .exe</text>
+  <g id="screen">
+    <rect class="card" x="40" y="144" width="336" height="180" rx="18"/>
+    <rect x="60" y="164" width="40" height="40" rx="12" fill="#EFF6FF"/>
+    <g class="icon" stroke="#2563EB">
+      <rect x="69" y="175" width="22" height="15" rx="3"/>
+      <path d="M80 190 V194 M74 194 H86"/>
+      <path d="M73 180 H78 M73 185 H84 M83 180 H87"/>
+    </g>
+    <text class="heading" x="112" y="191">Screen + UIA Tree</text>
+    <text class="body" x="63" y="232">
+      <tspan x="63">DXGI dirty-rect 1:1 crops + compact</tspan>
+      <tspan x="63" dy="23">UI control legend. A fraction of</tspan>
+      <tspan x="63" dy="23">video-stream tokens.</tspan>
+    </text>
+  </g>
 
-  <rect x="208" y="72" width="150" height="28" rx="14" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1"/>
-  <text x="283" y="90" text-anchor="middle" fill="#2563EB" font-family="Segoe UI, sans-serif" font-size="10.5" font-weight="600">Supported Windows Apps</text>
+  <g id="voice">
+    <rect class="card" x="40" y="348" width="336" height="180" rx="18"/>
+    <circle cx="80" cy="388" r="20" fill="url(#pearl)" stroke="#DDD6FE"/>
+    <path class="icon" stroke="#6366F1" d="M69 385 V391 M74 381 V395 M80 377 V399 M86 381 V395 M91 385 V391"/>
+    <text class="heading" x="112" y="395">Voice &amp; Steer Orb</text>
+    <text class="body" x="63" y="436">
+      <tspan x="63">Hold Alt+Q to redirect mid-flight.</tspan>
+      <tspan x="63" dy="23">Pearl frosted glass, local Whisper</tspan>
+      <tspan x="63" dy="23">or cloud STT.</tspan>
+    </text>
+  </g>
 
-  <rect x="370" y="72" width="184" height="28" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1"/>
-  <text x="462" y="90" text-anchor="middle" fill="#1E293B" font-family="Segoe UI, sans-serif" font-size="12" font-weight="600">Background-First Control</text>
+  <g id="mcp">
+    <rect class="card" x="424" y="144" width="432" height="384" rx="18"/>
+    <text x="448" y="191" fill="#0F172A" font-size="26" font-weight="700" letter-spacing="-0.6">Any Model · One MCP</text>
+    <text class="body" x="448" y="224">Claude, Codex, Cursor, VS Code, or local Ollama.</text>
 
-  <rect x="566" y="72" width="176" height="28" rx="14" fill="#FFFFFF" stroke="#BBF7D0" stroke-width="1"/>
-  <text x="654" y="90" text-anchor="middle" fill="#15803D" font-family="Segoe UI, sans-serif" font-size="12" font-weight="600">Event-Driven Voice Orb</text>
+    <rect x="448" y="268" width="384" height="236" rx="12" fill="#0F172A"/>
+    <text x="466" y="294" fill="#94A3B8" font-family="'Cascadia Mono', Consolas, monospace" font-size="11.5" font-weight="600">winglide --stdio</text>
+    <g stroke="#64748B" stroke-width="1.3" fill="none" stroke-linecap="round">
+      <line x1="766" y1="289" x2="775" y2="289"/>
+      <rect x="784" y="284.5" width="8.5" height="8.5" rx="1.2"/>
+      <line x1="802" y1="284.8" x2="810" y2="292.8"/>
+      <line x1="810" y1="284.8" x2="802" y2="292.8"/>
+    </g>
+    <path d="M464 306 H816" stroke="#334155" stroke-width="1"/>
+    <g class="terminal">
+      <text x="466" y="336" fill="#34D399">✓</text>
+      <text x="486" y="336" fill="#E2E8F0">bind_bg "Microsoft Edge"</text>
+      <text x="466" y="374" fill="#34D399">✓</text>
+      <text x="486" y="374" fill="#E2E8F0" xml:space="preserve">winglide_click [14]  0 px cursor</text>
 
-  <!-- Card 1: Clients & Voice -->
-  <rect x="44" y="124" width="248" height="260" rx="16" fill="#FFFFFF" fill-opacity="0.92" stroke="#E2E8F0" stroke-width="1.2" filter="url(#softShadow)"/>
-  <rect x="44" y="124" width="248" height="4" rx="2" fill="url(#blueGrad)"/>
-  <text x="64" y="158" fill="#0F172A" font-family="Segoe UI, sans-serif" font-size="15.5" font-weight="700">1. MCP Clients &amp; Voice</text>
-  <text x="64" y="188" fill="#334155" font-family="Segoe UI, sans-serif" font-size="13">Claude Desktop (.mcpb / MSIX)</text>
-  <text x="64" y="214" fill="#334155" font-family="Segoe UI, sans-serif" font-size="13">Claude Code, Codex CLI, Cursor</text>
-  <text x="64" y="240" fill="#334155" font-family="Segoe UI, sans-serif" font-size="13">VS Code Copilot, OpenAI, Gemini</text>
-  <text x="64" y="266" fill="#15803D" font-family="Segoe UI, sans-serif" font-size="13" font-weight="600">Local Ollama / Whisper (offline)</text>
-  <text x="64" y="292" fill="#2563EB" font-family="Segoe UI, sans-serif" font-size="13" font-weight="600">Hold Alt+Q to steer by voice</text>
-  <rect x="64" y="318" width="208" height="42" rx="10" fill="#F1F5F9" stroke="#CBD5E1"/>
-  <text x="168" y="344" text-anchor="middle" fill="#0F172A" font-family="Consolas, monospace" font-size="12.5" font-weight="600">.\winglide.exe init all</text>
+      <rect x="458" y="390" width="364" height="38" rx="7" fill="#172E49"/>
+      <text x="466" y="414" fill="#7DD3FC">▸</text>
+      <text x="486" y="414" fill="#BAE6FD">winglide_overlay arrow → Submit</text>
+      <rect x="754" y="398" width="60" height="22" rx="11" fill="#164E63"/>
+      <text x="784" y="413" text-anchor="middle" fill="#A5F3FC" font-size="11" font-weight="600">running</text>
 
-  <!-- Connector 1 -->
-  <path d="M 296 254 L 340 254" stroke="#2563EB" stroke-width="2.2" fill="none"/>
-  <polygon points="338,248 350,254 338,260" fill="#2563EB"/>
+      <text x="466" y="468" fill="#94A3B8">✓</text>
+      <text x="486" y="468" fill="#94A3B8">done · background_uia</text>
+    </g>
+  </g>
 
-  <!-- Card 2: Rust Core -->
-  <rect x="354" y="124" width="408" height="260" rx="16" fill="#FFFFFF" fill-opacity="0.94" stroke="#BFDBFE" stroke-width="1.4" filter="url(#softShadow)"/>
-  <rect x="354" y="124" width="408" height="4" rx="2" fill="url(#blueGrad)"/>
-  <text x="374" y="158" fill="#0F172A" font-family="Segoe UI, sans-serif" font-size="15.5" font-weight="700">2. WinGlide Rust Engine</text>
+  <g id="safety">
+    <rect class="card" x="904" y="144" width="336" height="180" rx="18"/>
+    <rect x="924" y="164" width="40" height="40" rx="12" fill="#FFFBEB"/>
+    <g class="icon" stroke="#D97706">
+      <path d="M944 172 L954 176 V183 Q954 191 944 196 Q934 191 934 183 V176 Z"/>
+      <path d="M939 183 L943 187 L949 180"/>
+    </g>
+    <text class="heading" x="976" y="191">Safety Gate</text>
+    <text class="body" x="924" y="224">
+      <tspan x="924">Rules, passwords, and your yes</tspan>
+      <tspan x="924" dy="21">before anything risky.</tspan>
+    </text>
+    <rect x="924" y="258" width="296" height="42" rx="16" fill="#FFFBEB" stroke="#F59E0B" stroke-opacity="0.42"/>
+    <circle cx="944" cy="279" r="8" fill="none" stroke="#FDE68A" stroke-width="2.5"/>
+    <circle cx="944" cy="279" r="8" fill="none" stroke="#F59E0B" stroke-width="2.5"
+            stroke-dasharray="35 16" stroke-linecap="round" transform="rotate(-90 944 279)"/>
+    <text x="962" y="284" fill="#92400E" font-size="13" font-weight="600">Press Enter to approve · Esc cancels</text>
+  </g>
 
-  <rect x="374" y="174" width="178" height="88" rx="12" fill="#F8FAFC" stroke="#E2E8F0"/>
-  <text x="388" y="198" fill="#2563EB" font-family="Segoe UI, sans-serif" font-size="11.5" font-weight="700">Background-First Control</text>
-  <text x="388" y="220" fill="#475569" font-family="Segoe UI, sans-serif" font-size="10.5">Official UIA Patterns + Readback</text>
-  <text x="388" y="238" fill="#475569" font-family="Segoe UI, sans-serif" font-size="11.5">PrintWindow + WGC Capture</text>
-
-  <rect x="564" y="174" width="178" height="88" rx="12" fill="#F8FAFC" stroke="#E2E8F0"/>
-  <text x="578" y="198" fill="#0F172A" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">DXGI Dirty-Rect ROI</text>
-  <text x="578" y="220" fill="#475569" font-family="Segoe UI, sans-serif" font-size="11.5">Area &lt;= 1/3 -&gt; 1:1 Crop</text>
-  <text x="578" y="238" fill="#475569" font-family="Segoe UI, sans-serif" font-size="11.5">5-Turn Context History</text>
-
-  <rect x="374" y="274" width="178" height="88" rx="12" fill="#F8FAFC" stroke="#E2E8F0"/>
-  <text x="388" y="298" fill="#D97706" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">White Liquid Glass UI</text>
-  <text x="388" y="320" fill="#475569" font-family="Segoe UI, sans-serif" font-size="11.5">HostBackdrop + WASAPI Orb</text>
-  <text x="388" y="338" fill="#475569" font-family="Segoe UI, sans-serif" font-size="11.5">Curved Coach Arrows + HUD</text>
-
-  <rect x="564" y="274" width="178" height="88" rx="12" fill="#F8FAFC" stroke="#E2E8F0"/>
-  <text x="578" y="298" fill="#15803D" font-family="Segoe UI, sans-serif" font-size="13" font-weight="700">Rhai + Revision Fence</text>
-  <text x="578" y="320" fill="#475569" font-family="Segoe UI, sans-serif" font-size="11.5">Zero-Net / Zero-FS Sandbox</text>
-  <text x="578" y="338" fill="#475569" font-family="Segoe UI, sans-serif" font-size="11.5">Stale Actions Drop on Steer</text>
-
-  <!-- Connector 2 -->
-  <path d="M 766 254 L 810 254" stroke="#16A34A" stroke-width="2.2" fill="none"/>
-  <polygon points="808,248 820,254 808,260" fill="#16A34A"/>
-
-  <!-- Card 3: Human-First Safety -->
-  <rect x="824" y="124" width="252" height="260" rx="16" fill="#FFFFFF" fill-opacity="0.92" stroke="#E2E8F0" stroke-width="1.2" filter="url(#softShadow)"/>
-  <rect x="824" y="124" width="252" height="4" rx="2" fill="url(#emeraldGrad)"/>
-  <text x="844" y="158" fill="#0F172A" font-family="Segoe UI, sans-serif" font-size="15.5" font-weight="700">3. Human-First Safety</text>
-
-  <text x="844" y="190" fill="#2563EB" font-family="Segoe UI, sans-serif" font-size="13" font-weight="600">Guide Mode</text>
-  <text x="844" y="208" fill="#475569" font-family="Segoe UI, sans-serif" font-size="12">Curved arrows only, zero clicks</text>
-
-  <text x="844" y="238" fill="#D97706" font-family="Segoe UI, sans-serif" font-size="13" font-weight="600">Review Mode (Default)</text>
-  <text x="844" y="256" fill="#475569" font-family="Segoe UI, sans-serif" font-size="12">Confirmation for Flagged Actions</text>
-
-  <text x="844" y="286" fill="#15803D" font-family="Segoe UI, sans-serif" font-size="13" font-weight="600">Human Input Yield</text>
-  <text x="844" y="304" fill="#475569" font-family="Segoe UI, sans-serif" font-size="12">Move mouse or tap Esc twice</text>
-
-  <text x="844" y="336" fill="#64748B" font-family="Segoe UI, sans-serif" font-size="12">Win+V clipboard history privacy</text>
-  <text x="844" y="356" fill="#64748B" font-family="Segoe UI, sans-serif" font-size="12">Sigstore provenance · Zero telemetry</text>
+  <g id="control">
+    <rect class="card" x="904" y="348" width="336" height="180" rx="18"/>
+    <rect x="924" y="368" width="40" height="40" rx="12" fill="#ECFDF5"/>
+    <g class="icon" stroke="#059669">
+      <rect x="936" y="376" width="16" height="24" rx="8"/>
+      <path d="M944 376 V385 M936 386 H952"/>
+    </g>
+    <text class="heading" x="976" y="395">You Stay in Charge</text>
+    <text class="body" x="924" y="432">
+      <tspan x="924">Double-Esc kills everything</tspan>
+      <tspan x="924" dy="21">immediately. Move your mouse</tspan>
+      <tspan x="924" dy="21">and WinGlide yields.</tspan>
+    </text>
+    <text x="924" y="496" fill="#64748B" font-size="12.5">
+      <tspan x="924">3.67 MiB single Rust .exe · Zero telemetry</tspan>
+      <tspan x="924" dy="17">· MIT / Apache-2.0</tspan>
+    </text>
+  </g>
 </svg>
