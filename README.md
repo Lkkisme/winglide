@@ -32,7 +32,7 @@ Standalone Rust MCP server that automates supported Windows apps in the backgrou
 | **Windows 11 File Explorer** | Toolbar button click (68 tags) | **Pass (`background_uia`)** | **`0 px`** | **`499 ms`** | Auto-restores foreground after brief self-activation |
 | **Microsoft Edge** | Live search (`crates.io`), web game (`Tic-Tac-Toe`), circuit simulator (`Falstad`) | **Pass (`background_uia`)** | **`0 px`** | **`193–1079 ms`** | Works on standard web inputs, links, native buttons, and menus exposed in Edge UIA (auto-restores foreground if Edge self-activates) |
 | **Microsoft Excel** | Ribbon tab switch / Formula bar typing | **Ribbon: Pass** / **Formula bar: Fallback** | **`0 px`** (Ribbon) / fallback flash | **`512 ms`** (Ribbon) | Ribbon tabs work in background; custom-drawn cells/formula bar require `allow_foreground_fallback=true` (guarded flash-and-restore) |
-| **Visual Studio Code** | Sidebar tab click (Electron) | **Requires `allow_foreground_fallback=true`** | Fallback flash-and-restore | `1.62 s` (incl. `900 ms` warning) | Guarded amber countdown + atomic flash-and-restore |
+| **Visual Studio Code** | Sidebar tab click (Electron) | **Requires `allow_foreground_fallback=true`** | Fallback flash-and-restore | `1.62 s` (incl. `900 ms` warning) | Guarded amber countdown + flash-and-restore |
 
 ## Quick Start — Ask your AI agent to install it
 
@@ -86,7 +86,7 @@ Uploading a downscaled 4K screenshot on every step wastes cloud vision tokens an
 
 **White frosted-glass voice & steer orb (`winglide orb`).**
 
-WinGlide runs in the bottom-right Windows system tray and keeps the floating capsule completely hidden while idle. Tap `Alt+Q` or left-click the tray icon to start recording; tap again to stop and send. Press `Esc` to cancel. Right-click the tray icon to check the microphone and STT configuration or quit.
+WinGlide runs in the bottom-right Windows system tray and keeps the floating capsule completely hidden while idle. Tap `Alt+Q` or left-click the tray icon to start recording; tap again to stop and send. Press `Esc` to cancel. Right-click the tray icon to switch microphones, inspect STT status, switch light/dark theme, run the visual demo, or quit.
 
 The capsule shows live microphone activity and transcription availability. With configured STT, voice corrections can steer an active `winglide_fast_loop` session. Transcription supports local Whisper-compatible HTTP endpoints (`WINGLIDE_STT_URL`), Groq (`GROQ_API_KEY`), OpenAI, or Gemini. Native Windows Composition, Direct2D/DirectWrite and event-driven WASAPI provide light/dark frosted glass with no idle recording or animation timer.
 

@@ -32,7 +32,7 @@
 | **Windows 11 文件资源管理器** | 点击工具栏按钮（68 控件） | **通过 (`background_uia`)** | **`0 px`** | **`499 ms`** | 短暂自激活后自动恢复原前景 |
 | **Microsoft Edge** | 实时搜索（`crates.io`）、井字棋（`Tic-Tac-Toe`）、电路仿真（`Falstad`） | **通过 (`background_uia`)** | **`0 px`** | **`193–1079 ms`** | 标准网页输入框、链接、原生按钮与菜单均可纯后台操作（触发自激活时自动恢复原前景） |
 | **Microsoft Excel** | 切换功能区选项卡 / 写公式栏 | **选项卡通过** / **公式栏需闪切** | **`0 px`**（选项卡）/ 闪切回退 | **`512 ms`**（选项卡） | 功能区支持纯后台；自绘单元格与公式栏需显式允许前台闪切（带预警闪切并恢复原前景） |
-| **Visual Studio Code** | 点击左侧栏图标（Electron） | **需开启 `allow_foreground_fallback=true`** | 闪切回退（恢复原前景） | `1.62 s`（含 `900 ms` 预警） | 先显示 900 ms 琥珀色预警再原子闪切并恢复原前景 |
+| **Visual Studio Code** | 点击左侧栏图标（Electron） | **需开启 `allow_foreground_fallback=true`** | 闪切回退（恢复原前景） | `1.62 s`（含 `900 ms` 预警） | 先显示 900 ms 琥珀色预警再闪切并恢复原前景 |
 
 ## 一句话让你的 AI 自动装好
 
@@ -56,7 +56,7 @@ ARM64 用户请将文件名替换为 `winglide-win32-arm64.exe`。如需在运�
 本地演练窗口会演示教练箭头、后台输入、模拟 `Alt+Q` 改道以演示修订围栏（Revision Fence）自动丢弃过期的在途决策，以及 `900 ms` 琥珀色接管倒计时（移动鼠标即可取消）。
 
 ```powershell
-.\winglide.exe orb               # 启动顶部珍珠白磨砂玻璃语音/改道光球
+.\winglide.exe orb               # 启动系统托盘珍珠白磨砂玻璃语音/改道光球
 .\winglide.exe preview           # 离线生成页首示意图
 ```
 
@@ -85,7 +85,7 @@ WinGlide 绘制箭头和说明，通过 `WDA_EXCLUDEFROMCAPTURE` 请求排除浮
 
 **珍珠白液态磨砂玻璃语音光球（`winglide orb`）。**
 
-WinGlide 常驻 Windows 右下角系统托盘，待机时完全隐藏悬浮胶囊，不遮挡浏览器标签页。轻按 `Alt+Q` 或左键单击托盘图标开始录音，再按或单击一次停止并发送；按 `Esc` 取消。右键单击托盘图标可查看麦克风及语音转写配置，或退出光球。
+WinGlide 常驻 Windows 右下角系统托盘，待机时完全隐藏悬浮胶囊，不遮挡浏览器标签页。轻按 `Alt+Q` 或左键单击托盘图标开始录音，再按或单击一次停止并发送；按 `Esc` 取消。右键单击托盘图标可切换麦克风、查看语音转写状态、切换浅色/深色主题、运行视觉演示或退出光球。
 
 录音期间，胶囊实时显示麦克风活动和转写状态。配置语音转写后，可向正在运行的 `winglide_fast_loop` 会话发送纠偏指令。支持本机 Whisper 兼容服务（`WINGLIDE_STT_URL`）、Groq（`GROQ_API_KEY`）、OpenAI 或 Gemini。基于 Windows 原生 Composition、Direct2D/DirectWrite 与事件驱动 WASAPI，自动跟随系统浅色/深色主题，待机时停止录音和动画定时器。
 
@@ -103,6 +103,7 @@ WinGlide 常驻 Windows 右下角系统托盘，待机时完全隐藏悬浮胶�
 
 - **Claude Desktop**：自动识别常规安装版与微软商店 MSIX 沙箱路径；不想碰命令行可直接下载 [`winglide-win32-x64.mcpb`](https://github.com/Lkkisme/winglide/releases/latest/download/winglide-win32-x64.mcpb) 双击安装。
 - **Claude Code**（`~/.claude.json`）、**OpenAI Codex CLI**（`~/.codex/config.toml`）、**Cursor**（`~/.cursor/mcp.json`）、**VS Code**（`%APPDATA%\Code\User\mcp.json`）。
+- **其他标准 stdio MCP 客户端（如 Cherry Studio、Trae）**：在客户端 MCP 设置中直接填写命令为 `winglide.exe`、参数为 `--stdio` 即可接入，底层模型沿用客户端自身配置（如 DeepSeek、通义千问或本地 Ollama）。
 
 运行 `.\winglide.exe doctor` 可检查环境，或自行编译源码：
 
