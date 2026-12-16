@@ -62,7 +62,7 @@ ARM64 用户请将文件名替换为 `winglide-win32-arm64.exe`。如需在运�
 
 录制 `demo` 或 `orb` 时加 `--demo-visible-in-capture`，即可让默认防录屏的浮层和光球入镜。
 
-**实测 v0.1.2 发布体积：** x64 为 `3.67 MiB`、ARM64 为 `3.31 MiB`（单独立可执行文件，无需 Python、Node 或 Electron）。
+**实测 v0.1.3 发布体积：** x64 为 `3.84 MiB`、ARM64 为 `3.47 MiB`（单独立可执行文件，无需 Python、Node 或 Electron）。
 
 ## 核心特性
 
