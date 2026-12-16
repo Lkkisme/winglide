@@ -21,7 +21,7 @@ A ~3.7 MiB standalone Rust MCP server & translucent liquid-glass voice orb for W
 
 ## See it in action
 
-<img src="docs/demo_preview.gif" alt="WinGlide 1x live real-app split-screen demo — Chrome stays focused on the left while Windows 11 Calculator and Microsoft Edge run in the background with zero mouse hijack" width="100%" />
+<img src="docs/demo_preview.gif" alt="WinGlide 1x live real-app split-screen demo — Chrome stays in foreground use on the left while Windows 11 Calculator (brief WinUI self-activation ~90-110 ms, focus auto-restores) and Microsoft Edge run in the background with zero mouse hijack" width="100%" />
 
 ### Measured Real Windows 11 App Support (v0.1.2, unmodified stock apps)
 
@@ -42,16 +42,16 @@ Read https://raw.githubusercontent.com/Lkkisme/winglide/main/SKILL.md and instal
 
 ## Try it offline in 10 seconds
 
-Download the executable above into an empty folder. Open PowerShell there with GitHub CLI installed and authenticated. Verification requires a network connection; the demo needs no network or API key.
+Download the executable above into an empty folder and run the offline demo (no network or API key required):
 
 ```powershell
-gh attestation verify .\winglide-win32-x64.exe --repo Lkkisme/winglide
-if ($? -and $LASTEXITCODE -eq 0) { Rename-Item -LiteralPath .\winglide-win32-x64.exe -NewName winglide.exe -ErrorAction Stop; .\winglide.exe demo } else { throw "Build provenance verification failed" }
+Rename-Item -LiteralPath .\winglide-win32-x64.exe -NewName winglide.exe -ErrorAction Stop
+.\winglide.exe demo
 ```
 
-On ARM64, substitute `winglide-win32-arm64.exe` on both lines. You can also check the release's [SHA256SUMS.txt](https://github.com/Lkkisme/winglide/releases/latest/download/SHA256SUMS.txt).
+On ARM64, substitute `winglide-win32-arm64.exe`. To verify GitHub Sigstore build provenance or checksums before running (optional, requires network), see [Code Signing & Build Provenance](#code-signing--build-provenance) or [SHA256SUMS.txt](https://github.com/Lkkisme/winglide/releases/latest/download/SHA256SUMS.txt).
 
-**Prefer double-clicking?** After verification, open the executable directly. With no arguments and an interactive console, WinGlide runs the offline demo and waits for Enter before closing. Piped stdin or `--stdio` starts the MCP server instead.
+**Prefer double-clicking?** Open the executable directly. With no arguments and an interactive console, WinGlide runs the offline demo and waits for Enter before closing. Piped stdin or `--stdio` starts the MCP server instead.
 
 The demo opens a local Win32 window and shows the curved Coach arrow, unfocused background text entry while your mouse stays free, the `Alt+Q` Revision Fence dropping a stale in-flight decision, and the `900 ms` amber takeover countdown (move your mouse to cancel).
 
@@ -62,7 +62,7 @@ The demo opens a local Win32 window and shows the curved Coach arrow, unfocused 
 
 Add `--demo-visible-in-capture` to `demo` or `orb` to include the overlays in a recording.
 
-**Measured release sizes:** `3.68 MiB` x64 (v0.1.2 local build; v0.1.1 ARM64 baseline `3.30 MiB`). No Python, Node or Electron runtime required. Windows releases are unsigned; GitHub Sigstore build provenance is available and SignPath Foundation enrollment is pending.
+**Measured v0.1.2 release sizes:** `3.67 MiB` x64 / `3.31 MiB` ARM64 (single standalone binary; no Python, Node, or Electron runtime required).
 
 ## How it works
 
@@ -179,13 +179,13 @@ After reviewing local playbooks and captures, optionally delete `%LOCALAPPDATA%\
 
 ## Code Signing & Build Provenance
 
-Current Windows releases are unsigned and include GitHub Sigstore Build Provenance from the [release workflow](.github/workflows/release.yml). Verify before renaming, or substitute `winglide.exe` afterward:
+Every release includes GitHub Sigstore Build Provenance from the [release workflow](.github/workflows/release.yml) and `SHA256SUMS.txt`. Verify before renaming (or substitute `winglide.exe` afterward):
 
 ```powershell
 gh attestation verify winglide-win32-x64.exe --repo Lkkisme/winglide
 ```
 
-Free Authenticode signing through [SignPath Foundation](https://signpath.org/) is pending enrollment. Windows SmartScreen may display an unknown-publisher warning. See the [Code Signing & Privacy Policy](SECURITY.md#code-signing-policy).
+Windows binaries are currently unsigned while free Authenticode signing through [SignPath Foundation](https://signpath.org/) is pending enrollment, so Windows SmartScreen may show an unknown-publisher prompt. See the [Code Signing & Privacy Policy](SECURITY.md#code-signing-policy).
 
 ## License
 
