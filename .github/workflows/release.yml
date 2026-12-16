@@ -134,8 +134,8 @@ jobs:
           Move-Item -Force "dist/winglide-win32-x64.mcpb.zip" "dist/winglide-win32-x64.mcpb"
           Remove-Item -Recurse -Force $mcpbStage
 
-          $artifacts = @(Get-ChildItem dist -File -Exclude SHA256SUMS.txt | Sort-Object Name)
-          if ($artifacts.Count -ne 5) { throw 'Expected five release artifacts' }
+          $artifacts = @(Get-ChildItem -LiteralPath "dist" -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name)
+          if ($artifacts.Count -ne 5) { throw "Expected five release artifacts, got $($artifacts.Count)" }
           $artifacts | ForEach-Object {
             $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
             "$h  $($_.Name)"
