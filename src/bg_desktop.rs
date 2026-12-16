@@ -482,7 +482,6 @@ impl Drop for ForegroundRestoreGuard {
         #[cfg(windows)]
         {
             if !self.target_was_foreground() {
-                win::push_window_to_bottom(self.target_hwnd);
                 let fg_now = win::current_foreground_hwnd_raw();
                 user_switched_elsewhere = fg_now != 0
                     && fg_now != self.target_hwnd
@@ -502,15 +501,20 @@ impl Drop for ForegroundRestoreGuard {
         }
         #[cfg(windows)]
         {
-            if !user_switched_elsewhere
-                && self.prev_fg_hwnd != 0
-                && !self.target_was_foreground()
-                && win::is_live_window(self.prev_fg_hwnd)
-            {
-                let fg_now = win::current_foreground_hwnd_raw();
-                if fg_now != self.prev_fg_hwnd {
-                    let _ =
-                        crate::capture_uia::WindowManager::new().focus_window(self.prev_fg_hwnd);
+            if !self.target_was_foreground() {
+                if !user_switched_elsewhere
+                    && self.prev_fg_hwnd != 0
+                    && win::is_live_window(self.prev_fg_hwnd)
+                {
+                    let fg_now = win::current_foreground_hwnd_raw();
+                    if fg_now != self.prev_fg_hwnd {
+                        let _ = crate::capture_uia::WindowManager::new()
+                            .focus_window(self.prev_fg_hwnd);
+                    }
+                    win::place_window_behind(self.target_hwnd, self.prev_fg_hwnd);
+                } else {
+                    let fg_now = win::current_foreground_hwnd_raw();
+                    win::place_window_behind(self.target_hwnd, fg_now);
                 }
             }
         }
@@ -585,9 +589,9 @@ mod win {
         EnumWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongW,
         GetWindowRect, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow,
         IsWindowVisible, PostMessageW, SendMessageTimeoutW, SetWindowPos, ShowWindowAsync,
-        ES_PASSWORD, ES_READONLY, GWL_STYLE, HWND_BOTTOM, SHOW_WINDOW_CMD, SMTO_ABORTIFHUNG,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_GETTEXT, WM_GETTEXTLENGTH, WM_KEYDOWN,
-        WM_KEYUP, WM_SETTEXT,
+        ES_PASSWORD, ES_READONLY, GWL_EXSTYLE, GWL_STYLE, HWND_BOTTOM, SHOW_WINDOW_CMD,
+        SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_GETTEXT, WM_GETTEXTLENGTH,
+        WM_KEYDOWN, WM_KEYUP, WM_SETTEXT, WS_EX_TOPMOST,
     };
 
     const UIA_RUNTIME_ID_PROP: UIA_PROPERTY_ID = UIA_PROPERTY_ID(30000);
@@ -637,6 +641,70 @@ mod win {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             );
+        }
+    }
+
+    /// Places `hwnd` directly beneath `anchor_hwnd` in the same Z-order band (without activating)
+    /// so side-by-side split-screen windows stay visible instead of vanishing behind unrelated
+    /// maximized apps. Never crosses the `WS_EX_TOPMOST` band boundary (preventing non-topmost
+    /// targets from being promoted to Always-on-Top or topmost targets from being demoted), and
+    /// falls back to `HWND_BOTTOM` for non-topmost targets when no visible, non-minimized anchor
+    /// is available.
+    pub(super) fn place_window_behind(hwnd: u64, anchor_hwnd: u64) {
+        if !is_live_window(hwnd) {
+            return;
+        }
+        let target_h = hwnd_of(hwnd);
+        let target_topmost =
+            unsafe { (GetWindowLongW(target_h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0 };
+
+        let anchor_valid = anchor_hwnd != 0
+            && anchor_hwnd != hwnd
+            && is_live_window(anchor_hwnd)
+            && unsafe {
+                let ah = hwnd_of(anchor_hwnd);
+                IsWindowVisible(ah).as_bool() && !IsIconic(ah).as_bool()
+            };
+
+        if !anchor_valid {
+            if !target_topmost {
+                push_window_to_bottom(hwnd);
+            }
+            return;
+        }
+
+        let anchor_h = hwnd_of(anchor_hwnd);
+        let anchor_topmost =
+            unsafe { (GetWindowLongW(anchor_h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0 };
+        if target_topmost != anchor_topmost {
+            // Non-topmost targets are already strictly below any topmost anchor; topmost targets
+            // must not lose their user-pinned WS_EX_TOPMOST band.
+            return;
+        }
+
+        unsafe {
+            if SetWindowPos(
+                target_h,
+                anchor_h,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+            .is_err()
+                && !target_topmost
+            {
+                let _ = SetWindowPos(
+                    target_h,
+                    HWND_BOTTOM,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
         }
     }
 
@@ -1415,10 +1483,11 @@ mod win {
             {
                 return false;
             }
-            push_window_to_bottom(self.target_hwnd);
-            WindowManager::new()
+            let restored = WindowManager::new()
                 .focus_window(self.prev_fg)
-                .unwrap_or(false)
+                .unwrap_or(false);
+            place_window_behind(self.target_hwnd, self.prev_fg);
+            restored
         }
 
         /// Restores the foreground if needed and records that fact on a verified outcome.

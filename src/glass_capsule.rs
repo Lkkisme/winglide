@@ -5,8 +5,7 @@
 //! - Default = Luminous Pearl White Liquid Frosted Glass (auto-adapting to Windows Light/Dark
 //!   theme via `HKCU\...\Themes\Personalize\AppsUseLightTheme`).
 //! - Uses official `DWMWA_USE_HOSTBACKDROPBRUSH` + `Windows.UI.Composition` `HostBackdropBrush`
-//!   so the floating capsule renders TRUE live frosted glass blur even when unfocused
-//!   (`WS_EX_NOACTIVATE`) and morphing with rounded corners.
+//!   for native backdrop sampling when supported; otherwise uses the palette fallback.
 //! - Prefers integrated low-power GPU (`DXGI_GPU_PREFERENCE_MINIMUM_POWER`, WARP fallback) so
 //!   laptop discrete GPUs stay asleep; sleeps on `GetMessageW` at `0.000%` CPU when idle.
 //! - Zero `WH_KEYBOARD_LL` hooks: idle uses official `RegisterHotKey` only; bare `Esc` is
@@ -78,11 +77,11 @@ impl GlassPalette {
     pub fn pearl_light() -> Self {
         Self {
             is_light: true,
-            glass_top: Rgba8(255, 255, 255, 196),
-            glass_bottom: Rgba8(242, 246, 252, 224),
-            solid_fallback: Rgba8(248, 250, 253, 244),
-            rim_specular: Rgba8(255, 255, 255, 242),
-            rim_hairline: Rgba8(15, 23, 42, 28),
+            glass_top: Rgba8(255, 255, 255, 114),
+            glass_bottom: Rgba8(242, 247, 255, 138),
+            solid_fallback: Rgba8(248, 250, 253, 232),
+            rim_specular: Rgba8(255, 255, 255, 250),
+            rim_hairline: Rgba8(15, 23, 42, 24),
             text_primary: Rgba8(17, 24, 39, 255),
             text_secondary: Rgba8(100, 116, 139, 255),
             orb_core: Rgba8(255, 254, 251, 244),
@@ -99,10 +98,10 @@ impl GlassPalette {
     pub fn frosted_dark() -> Self {
         Self {
             is_light: false,
-            glass_top: Rgba8(44, 48, 56, 178),
-            glass_bottom: Rgba8(28, 31, 38, 212),
+            glass_top: Rgba8(40, 45, 56, 128),
+            glass_bottom: Rgba8(24, 28, 36, 158),
             solid_fallback: Rgba8(32, 35, 42, 242),
-            rim_specular: Rgba8(255, 255, 255, 58),
+            rim_specular: Rgba8(255, 255, 255, 76),
             rim_hairline: Rgba8(255, 255, 255, 24),
             text_primary: Rgba8(248, 250, 252, 255),
             text_secondary: Rgba8(156, 163, 175, 255),
@@ -442,593 +441,328 @@ pub fn run_glass_orb(cfg: &GlassOrbConfig) -> WinglideResult<serde_json::Value> 
     }
 }
 
-/// Renders a crisp 1120×640 visual preview showcase PNG of the Luminous White Liquid Frosted
-/// Glass Capsule (Idle Dot, Compact Gliding Pill, Listening Orb + 5 Bars, Coach Curved Arrow,
-/// and Dark Adaptive Strip) on a bright modern desktop wallpaper so developers and reviewers can
-/// visually inspect glass contrast, orb curvature, and typography directly.
-pub fn render_capsule_preview_sheet_png(out_path: &Path) -> WinglideResult<()> {
-    use tiny_skia::{
-        Color, FillRule, GradientStop, LineCap, LinearGradient, Paint, PathBuilder, Pixmap, Point,
-        RadialGradient, SpreadMode, Stroke, Transform,
+use tiny_skia::{Color, FillRule, GradientStop, LineCap, LinearGradient, Paint, PathBuilder, Pixmap,
+    Point, RadialGradient, SpreadMode, Stroke, Transform};
+
+fn box_blur_axis(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize, horizontal: bool) {
+    let (lines, len, stride, step) = if horizontal { (h, w, w * 4, 4) } else { (w, h, 4, w * 4) };
+    let divisor = (2 * r + 1) as u64;
+    for line in 0..lines {
+        let base = line * stride;
+        let mut sum = [0u64; 4];
+        for tap in 0..=2 * r {
+            let i = base + tap.saturating_sub(r).min(len - 1) * step;
+            for c in 0..4 { sum[c] += src[i + c] as u64; }
+        }
+        for pos in 0..len {
+            let out = base + pos * step;
+            let remove = base + pos.saturating_sub(r) * step;
+            let add = base + (pos + r + 1).min(len - 1) * step;
+            for c in 0..4 {
+                dst[out + c] = ((sum[c] + divisor / 2) / divisor) as u8;
+                sum[c] -= src[remove + c] as u64;
+                sum[c] += src[add + c] as u64;
+            }
+        }
+    }
+}
+
+fn blur_region_rgba(pm: &Pixmap, rx: u32, ry: u32, rw: u32, rh: u32, radius: u32) -> WinglideResult<Pixmap> {
+    let invalid = || WinglideError::PlatformError("Invalid preview blur region".into());
+    let right = rx.checked_add(rw).ok_or_else(invalid)?;
+    let bottom = ry.checked_add(rh).ok_or_else(invalid)?;
+    if rw == 0 || rh == 0 || right > pm.width() || bottom > pm.height()
+        || radius > pm.width().max(pm.height()) || radius > u32::MAX - 2 {
+        return Err(invalid());
+    }
+    let crop = |source: &Pixmap, x: u32, y: u32, w, h| {
+        tiny_skia::IntRect::from_xywh(x as i32, y as i32, w, h)
+            .and_then(|rect| source.clone_rect(rect)).ok_or_else(invalid)
     };
-    let sk_color = |c: Rgba8| Color::from_rgba8(c.0, c.1, c.2, c.3);
+    let x = rx.saturating_sub(radius);
+    let y = ry.saturating_sub(radius);
+    let w = right.saturating_add(radius).min(pm.width()) - x;
+    let h = bottom.saturating_add(radius).min(pm.height()) - y;
+    let mut area = crop(pm, x, y, w, h)?;
+    if radius == 0 { return Ok(area); }
+    let mut scratch = vec![0; area.data().len()];
+    for r in [radius / 3, (radius + 1) / 3, radius.div_ceil(3)] {
+        if r == 0 { continue; }
+        box_blur_axis(area.data(), &mut scratch, w as usize, h as usize, r as usize, true);
+        box_blur_axis(&scratch, area.data_mut(), w as usize, h as usize, r as usize, false);
+    }
+    crop(&area, rx - x, ry - y, rw, rh)
+}
 
-    let w = 1120u32;
-    let h = 640u32;
-    let mut pm = Pixmap::new(w, h)
-        .ok_or_else(|| WinglideError::PlatformError("allocate preview pixmap".into()))?;
+fn invalid_shape() -> WinglideError {
+    WinglideError::PlatformError("Invalid preview geometry or gradient".into())
+}
 
-    // 1. Bright sunlit macOS/Win11-style soft sky + warm sand wallpaper backdrop (top 440px)
-    //    and clean dark desktop backdrop strip (bottom 200px) to prove real frosted contrast.
-    if let Some(bg_rect) = tiny_skia::Rect::from_xywh(0.0, 0.0, w as f32, 440.0) {
-        let mut p = Paint::default();
-        p.shader = LinearGradient::new(
-            Point::from_xy(0.0, 0.0),
-            Point::from_xy(w as f32, 440.0),
-            vec![
-                GradientStop::new(0.0, Color::from_rgba8(226, 238, 252, 255)),
-                GradientStop::new(0.45, Color::from_rgba8(242, 245, 251, 255)),
-                GradientStop::new(0.78, Color::from_rgba8(236, 229, 246, 255)),
-                GradientStop::new(1.0, Color::from_rgba8(249, 237, 228, 255)),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        )
-        .unwrap();
-        pm.fill_rect(bg_rect, &p, Transform::identity(), None);
-    }
-    // Soft ambient pastel orbs in wallpaper so frosted translucency is visibly perceptible.
-    for (cx, cy, rad, col) in [
-        (240.0f32, 160.0f32, 180.0f32, Color::from_rgba8(147, 197, 253, 82)),
-        (860.0, 190.0, 210.0, Color::from_rgba8(196, 181, 253, 72)),
-        (560.0, 350.0, 170.0, Color::from_rgba8(253, 186, 116, 62)),
-    ] {
-        if let Some(path) = PathBuilder::from_circle(cx, cy, rad) {
-            let mut p = Paint { anti_alias: true, ..Default::default() };
-            p.shader = RadialGradient::new(
-                Point::from_xy(cx, cy),
-                Point::from_xy(cx, cy),
-                rad,
-                vec![
-                    GradientStop::new(0.0, col),
-                    GradientStop::new(1.0, Color::from_rgba8(255, 255, 255, 0)),
-                ],
-                SpreadMode::Pad,
-                Transform::identity(),
-            )
-            .unwrap();
-            pm.fill_path(&path, &p, FillRule::Winding, Transform::identity(), None);
-        }
-    }
-    // Subtle mock desktop document window cards behind the light pills
-    for (rx, ry, rw, rh) in [(64.0f32, 62.0f32, 430.0f32, 326.0f32), (618.0, 74.0, 438.0, 314.0)] {
-        if let Some(p_card) = rounded_rect_path(rx, ry, rw, rh, 16.0) {
-            let mut paint = Paint { anti_alias: true, ..Default::default() };
-            paint.set_color(Color::from_rgba8(255, 255, 255, 148));
-            pm.fill_path(&p_card, &paint, FillRule::Winding, Transform::identity(), None);
-            let mut stroke_p = Paint { anti_alias: true, ..Default::default() };
-            stroke_p.set_color(Color::from_rgba8(148, 163, 184, 58));
-            pm.stroke_path(&p_card, &stroke_p, &Stroke { width: 1.0, ..Default::default() }, Transform::identity(), None);
-        }
-        // Subtle mock UI window chrome dots + content lines so frosted blur reads immediately
-        for (idx, col) in [
-            Color::from_rgba8(248, 113, 113, 130),
-            Color::from_rgba8(251, 191, 36, 130),
-            Color::from_rgba8(74, 222, 128, 130),
-        ]
-        .iter()
-        .enumerate()
-        {
-            if let Some(dot) = PathBuilder::from_circle(rx + 22.0 + idx as f32 * 15.0, ry + 20.0, 4.2) {
-                let mut dp = Paint { anti_alias: true, ..Default::default() };
-                dp.set_color(*col);
-                pm.fill_path(&dot, &dp, FillRule::Winding, Transform::identity(), None);
-            }
-        }
-        for line_i in 0..4 {
-            let lw = [190.0f32, 260.0, 210.0, 150.0][line_i];
-            if let Some(bar) = rounded_rect_path(rx + 26.0, ry + 56.0 + line_i as f32 * 22.0, lw, 8.0, 4.0) {
-                let mut bp = Paint { anti_alias: true, ..Default::default() };
-                bp.set_color(Color::from_rgba8(148, 163, 184, 48));
-                pm.fill_path(&bar, &bp, FillRule::Winding, Transform::identity(), None);
-            }
-        }
-    }
-    // Dark adaptive strip at bottom (y=440..640)
-    if let Some(dark_rect) = tiny_skia::Rect::from_xywh(0.0, 440.0, w as f32, 200.0) {
-        let mut p = Paint::default();
-        p.shader = LinearGradient::new(
-            Point::from_xy(0.0, 440.0),
-            Point::from_xy(w as f32, 640.0),
-            vec![
-                GradientStop::new(0.0, Color::from_rgba8(22, 25, 34, 255)),
-                GradientStop::new(1.0, Color::from_rgba8(32, 37, 50, 255)),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        )
-        .unwrap();
-        pm.fill_rect(dark_rect, &p, Transform::identity(), None);
-    }
+fn solid(c: Rgba8) -> Paint<'static> {
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(c.0, c.1, c.2, c.3);
+    paint
+}
 
+fn stops(colors: &[(f32, Rgba8)]) -> Vec<GradientStop> {
+    colors.iter().map(|&(t, c)| GradientStop::new(t, Color::from_rgba8(c.0, c.1, c.2, c.3))).collect()
+}
+
+fn linear(start: (f32, f32), end: (f32, f32), colors: &[(f32, Rgba8)]) -> WinglideResult<Paint<'static>> {
+    let shader = LinearGradient::new(Point::from_xy(start.0, start.1), Point::from_xy(end.0, end.1),
+        stops(colors), SpreadMode::Pad, Transform::identity()).ok_or_else(invalid_shape)?;
+    Ok(Paint { shader, ..Default::default() })
+}
+
+fn fill(pm: &mut Pixmap, path: &tiny_skia::Path, paint: &Paint<'_>) {
+    pm.fill_path(path, paint, FillRule::Winding, Transform::identity(), None);
+}
+
+fn stroke(pm: &mut Pixmap, path: &tiny_skia::Path, paint: &Paint<'_>, width: f32) {
+    pm.stroke_path(path, paint, &Stroke { width, line_cap: LineCap::Round, ..Default::default() },
+        Transform::identity(), None);
+}
+
+fn panel(pm: &mut Pixmap, [x, y, w, h]: [f32; 4], r: f32, c: Rgba8) -> WinglideResult<()> {
+    let path = rounded_rect_path(x, y, w, h, r).ok_or_else(invalid_shape)?;
+    fill(pm, &path, &solid(c));
+    Ok(())
+}
+
+fn shadow(pm: &mut Pixmap, [x, y, w, h]: [f32; 4], r: f32, scale: f32) -> WinglideResult<()> {
+    for i in 1..=16 {
+        let d = i as f32 * scale;
+        panel(pm, [x - d, y - d * 0.28, w + d * 2.0, h + d * 2.0], r + d,
+            Rgba8(31, 52, 90, 1 + (16 - i) / 4))?;
+    }
+    Ok(())
+}
+
+fn draw_preview_glass(pm: &mut Pixmap, bounds: [u32; 4], r: f32, pal: GlassPalette, blur: u32) -> WinglideResult<()> {
+    let [x, y, w, h] = bounds;
+    let blurred = blur_region_rgba(pm, x, y, w, h, blur)?;
+    let (fw, fh) = (w as f32, h as f32);
+    let body = rounded_rect_path(0.0, 0.0, fw, fh, r).ok_or_else(invalid_shape)?;
+    let mut mask = tiny_skia::Mask::new(w, h).ok_or_else(invalid_shape)?;
+    mask.fill_path(&body, FillRule::Winding, true, Transform::identity());
+    let mut layer = Pixmap::new(w, h).ok_or_else(invalid_shape)?;
+    let paint = tiny_skia::PixmapPaint::default();
+    layer.draw_pixmap(0, 0, blurred.as_ref(), &paint, Transform::identity(), Some(&mask));
+    fill(&mut layer, &body, &linear((0.0, 0.0), (0.0, fh), &[(0.0, pal.glass_top), (1.0, pal.glass_bottom)])?);
+    stroke(&mut layer, &body, &solid(pal.rim_hairline), 1.8);
+    let rim = rounded_rect_path(1.0, 1.0, fw - 2.0, fh - 2.0, r - 1.0).ok_or_else(invalid_shape)?;
+    stroke(&mut layer, &rim, &linear((0.0, 0.0), (0.0, fh * 0.75),
+        &[(0.0, pal.rim_specular), (1.0, transparent(pal.rim_specular))])?, 1.5);
+    if fw > r * 2.0 {
+        let film = linear((r, 1.0), (fw - r, 1.0), &pearl_rim_stops(pal))?;
+        let line = rounded_rect_path(r, 1.0, fw - r * 2.0, 1.2, 0.6).ok_or_else(invalid_shape)?;
+        fill(&mut layer, &line, &film);
+    }
+    shadow(pm, bounds.map(|v| v as f32), r, 0.52)?;
+    pm.draw_pixmap(x as i32, y as i32, layer.as_ref(), &paint, Transform::identity(), None);
+    Ok(())
+}
+
+fn glow(pm: &mut Pixmap, path: &tiny_skia::Path, x: f32, y: f32, r: f32, c: Rgba8) -> WinglideResult<()> {
+    let center = Point::from_xy(x, y);
+    let shader = RadialGradient::new(center, center, r, stops(&[(0.0, c),
+        (0.55, Rgba8(c.0, c.1, c.2, c.3 / 2)), (1.0, transparent(c))]),
+        SpreadMode::Pad, Transform::identity()).ok_or_else(invalid_shape)?;
+    fill(pm, path, &Paint { shader, ..Default::default() });
+    Ok(())
+}
+
+fn draw_preview_pearl(pm: &mut Pixmap, (x, y): (f32, f32), r: f32, pal: GlassPalette,
+                      loudness: f32, time: f32) -> WinglideResult<()> {
+    if ![x, y, r, loudness, time].into_iter().all(f32::is_finite) || r <= 0.0 { return Err(invalid_shape()); }
+    let halo = PathBuilder::from_circle(x, y, r * 1.7).ok_or_else(invalid_shape)?;
+    glow(pm, &halo, x, y, r * 1.7, Rgba8(131, 159, 238, 114))?;
+    let orb = closed_smooth_path(&liquid_orb_contour(x, y, r, loudness, time, 44)).ok_or_else(invalid_shape)?;
+    let shader = RadialGradient::new(Point::from_xy(x - r * 0.12, y - r * 0.16), Point::from_xy(x, y),
+        r * 1.16, stops(&[(0.0, pal.orb_core), (0.56, pal.orb_mid), (1.0, pal.orb_outer)]),
+        SpreadMode::Pad, Transform::identity()).ok_or_else(invalid_shape)?;
+    fill(pm, &orb, &Paint { shader, ..Default::default() });
+    for l in pearl_lobes(pal, time) {
+        glow(pm, &orb, x + l.x * r, y + l.y * r, r * l.radius, l.color)?;
+    }
+    glow(pm, &orb, x - 0.08 * r, y - 0.12 * r, r * 0.62, Rgba8(255, 254, 250, 136))?;
+    glow(pm, &orb, x + 0.45 * r, y + 0.49 * r, r * 0.43, Rgba8(255, 224, 211, 108))?;
+    stroke(pm, &orb, &solid(Rgba8(255, 255, 255, 174)), 0.8);
+    let crescent = closed_smooth_path(&pearl_crescent(x, y, r)).ok_or_else(invalid_shape)?;
+    fill(pm, &crescent, &solid(Rgba8(255, 255, 255, 226)));
+    Ok(())
+}
+
+fn draw_coach(pm: &mut Pixmap) -> WinglideResult<()> {
+    let button = rounded_rect_path(1286.0, 594.0, 179.0, 48.0, 13.0).ok_or_else(invalid_shape)?;
+    let (x, y) = (1274.0f32, 618.0f32);
+    let (cx, cy) = (1136.0, 620.0);
+    let len = (x - cx).hypot(y - cy);
+    if !len.is_finite() || len <= 0.0 { return Err(invalid_shape()); }
+    let (u, v) = ((x - cx) / len, (y - cy) / len);
+    let mut curve = PathBuilder::new();
+    curve.move_to(996.0, 496.0);
+    curve.cubic_to(1090.0, 492.0, cx, cy, x, y);
+    for wing in [-7.0, 7.0] {
+        curve.move_to(x, y);
+        curve.line_to(x - u * 13.0 - v * wing, y - v * 13.0 + u * wing);
+    }
+    let arrow = curve.finish().ok_or_else(invalid_shape)?;
+    for (width, alpha) in [(16.0, 18), (10.0, 34), (5.0, 78), (3.0, 245)] {
+        let blue = solid(Rgba8(36, 113, 251, alpha));
+        stroke(pm, &button, &blue, width * 0.8);
+        stroke(pm, &arrow, &blue, width);
+    }
+    draw_preview_glass(pm, [835, 473, 161, 43], 21.5, GlassPalette::pearl_light(), 18)
+}
+
+fn desktop_window(pm: &mut Pixmap, bounds: [f32; 4]) -> WinglideResult<()> {
+    let [x, y, w, h] = bounds;
+    shadow(pm, bounds, 18.0, 1.25)?;
+    let frame = rounded_rect_path(x, y, w, h, 18.0).ok_or_else(invalid_shape)?;
+    fill(pm, &frame, &solid(Rgba8(237, 242, 251, 255)));
+    panel(pm, [x, y + 41.0, w, h - 41.0], 18.0, Rgba8(255, 255, 255, 255))?;
+    panel(pm, [x, y + 41.0, w, 20.0], 0.0, Rgba8(255, 255, 255, 255))?;
+    stroke(pm, &frame, &solid(Rgba8(76, 96, 133, 45)), 1.0);
+    // Authentic Windows 11 top-right window caption glyphs (-, [], x)
+    let glyph = solid(Rgba8(100, 116, 139, 178));
+    let cy = y + 20.5;
+    let mut min_pb = PathBuilder::new();
+    min_pb.move_to(x + w - 82.0, cy);
+    min_pb.line_to(x + w - 71.0, cy);
+    if let Some(p) = min_pb.finish() { stroke(pm, &p, &glyph, 1.35); }
+    if let Some(max_p) = rounded_rect_path(x + w - 55.0, cy - 5.0, 10.0, 10.0, 1.6) {
+        stroke(pm, &max_p, &glyph, 1.35);
+    }
+    let mut cls_pb = PathBuilder::new();
+    cls_pb.move_to(x + w - 28.0, cy - 4.8);
+    cls_pb.line_to(x + w - 18.4, cy + 4.8);
+    cls_pb.move_to(x + w - 18.4, cy - 4.8);
+    cls_pb.line_to(x + w - 28.0, cy + 4.8);
+    if let Some(p) = cls_pb.finish() { stroke(pm, &p, &glyph, 1.35); }
+    Ok(())
+}
+
+/// Render the deterministic 1600×900 offline liquid-glass hero.
+pub fn render_capsule_preview_sheet_png(out_path: &Path) -> WinglideResult<()> {
+    use PreviewWeight::*;
+    let mut pm = Pixmap::new(1600, 900).ok_or_else(|| WinglideError::PlatformError("allocate preview pixmap".into()))?;
+    let text = PreviewTextRenderer::new()?;
     let light = GlassPalette::pearl_light();
     let dark = GlassPalette::frosted_dark();
-
-    // Helper: draw one complete Liquid Frosted Glass Capsule onto `pm`
-    let draw_capsule = |pm: &mut Pixmap,
-                        x: f32,
-                        y: f32,
-                        cw: f32,
-                        ch: f32,
-                        pal: GlassPalette,
-                        orb_l: f32,
-                        orb_t: f32,
-                        show_bars: bool,
-                        show_dot_only: bool,
-                        label: &str,
-                        badge: Option<&str>| {
-        let r = ch * 0.5;
-        // Silky continuous 8-pass ambient drop shadow (zero concentric ring steps)
-        for (spread, dy, alpha) in [
-            (18.0f32, 13.0f32, 3u8),
-            (14.0, 10.0, 4),
-            (11.0, 8.0, 5),
-            (8.5, 6.0, 6),
-            (6.0, 4.5, 7),
-            (4.0, 3.0, 7),
-            (2.2, 1.8, 8),
-            (1.0, 0.8, 6),
-        ] {
-            if let Some(sp) = rounded_rect_path(
-                x - spread * 0.5,
-                y + dy - spread * 0.35,
-                cw + spread,
-                ch + spread * 0.72,
-                r + spread * 0.5,
-            ) {
-                let mut spaint = Paint { anti_alias: true, ..Default::default() };
-                let sa = if pal.is_light { alpha } else { alpha.saturating_mul(2) };
-                spaint.set_color(Color::from_rgba8(15, 23, 42, sa));
-                pm.fill_path(&sp, &spaint, FillRule::Winding, Transform::identity(), None);
-            }
-        }
-        // Top-lit frosted pearl/graphite vertical gradient body
-        if let Some(body) = rounded_rect_path(x, y, cw, ch, r) {
-            let mut bpaint = Paint { anti_alias: true, ..Default::default() };
-            bpaint.shader = LinearGradient::new(
-                Point::from_xy(x, y),
-                Point::from_xy(x, y + ch),
-                vec![
-                    GradientStop::new(
-                        0.0,
-                        Color::from_rgba8(pal.glass_top.0, pal.glass_top.1, pal.glass_top.2, pal.glass_top.3),
-                    ),
-                    GradientStop::new(
-                        1.0,
-                        Color::from_rgba8(
-                            pal.glass_bottom.0,
-                            pal.glass_bottom.1,
-                            pal.glass_bottom.2,
-                            pal.glass_bottom.3,
-                        ),
-                    ),
-                ],
-                SpreadMode::Pad,
-                Transform::identity(),
-            )
-            .unwrap();
-            pm.fill_path(&body, &bpaint, FillRule::Winding, Transform::identity(), None);
-
-            // Outer hairline + crisp top specular rim
-            let mut hpaint = Paint { anti_alias: true, ..Default::default() };
-            hpaint.set_color(Color::from_rgba8(
-                pal.rim_hairline.0,
-                pal.rim_hairline.1,
-                pal.rim_hairline.2,
-                pal.rim_hairline.3,
-            ));
-            pm.stroke_path(&body, &hpaint, &Stroke { width: 1.0, ..Default::default() }, Transform::identity(), None);
-        }
-        if let Some(inner) = rounded_rect_path(x + 1.0, y + 1.0, cw - 2.0, ch - 2.0, (r - 1.0).max(1.0)) {
-            let mut rpaint = Paint { anti_alias: true, ..Default::default() };
-            rpaint.shader = LinearGradient::new(
-                Point::from_xy(x, y),
-                Point::from_xy(x, y + ch * 0.65),
-                vec![
-                    GradientStop::new(
-                        0.0,
-                        Color::from_rgba8(
-                            pal.rim_specular.0,
-                            pal.rim_specular.1,
-                            pal.rim_specular.2,
-                            pal.rim_specular.3,
-                        ),
-                    ),
-                    GradientStop::new(1.0, Color::from_rgba8(255, 255, 255, 0)),
-                ],
-                SpreadMode::Pad,
-                Transform::identity(),
-            )
-            .unwrap();
-            pm.stroke_path(&inner, &rpaint, &Stroke { width: 1.25, ..Default::default() }, Transform::identity(), None);
-        }
-
-        if !show_dot_only {
-            let left = x + r;
-            let right = x + cw - r;
-            let top = y + 1.0;
-            let mut pb = PathBuilder::new();
-            pb.move_to(left, top);
-            pb.line_to(right, top);
-            if let Some(path) = pb.finish() {
-                let mut film = Paint { anti_alias: true, ..Default::default() };
-                film.shader = LinearGradient::new(
-                    Point::from_xy(left, top),
-                    Point::from_xy(right, top),
-                    pearl_rim_stops(pal).into_iter()
-                        .map(|(pos, c)| GradientStop::new(pos, sk_color(c))).collect(),
-                    SpreadMode::Pad,
-                    Transform::identity(),
-                ).expect("valid capsule rim gradient");
-                pm.stroke_path(
-                    &path, &film,
-                    &Stroke { width: 0.85, line_cap: LineCap::Round, ..Default::default() },
-                    Transform::identity(), None,
-                );
-            }
-        }
-
-        let (local_x, local_y, orb_r) = pearl_layout(cw, ch);
-        let ox = x + local_x;
-        let oy = y + local_y;
-        let pts = liquid_orb_contour(ox, oy, orb_r, orb_l, orb_t, 44);
-        if let Some(orb_path) = closed_smooth_path(&pts) {
-            let mut op = Paint { anti_alias: true, ..Default::default() };
-            op.shader = RadialGradient::new(
-                Point::from_xy(ox - orb_r * 0.12, oy - orb_r * 0.16),
-                Point::from_xy(ox, oy),
-                orb_r * 1.16,
-                vec![
-                    GradientStop::new(0.0, sk_color(pal.orb_core)),
-                    GradientStop::new(0.56, sk_color(pal.orb_mid)),
-                    GradientStop::new(1.0, sk_color(pal.orb_outer)),
-                ],
-                SpreadMode::Pad,
-                Transform::identity(),
-            )
-            .expect("valid pearl base gradient");
-            pm.fill_path(&orb_path, &op, FillRule::Winding, Transform::identity(), None);
-
-            let mut fill_glow = |dx: f32, dy: f32, scale: f32, color: Rgba8| {
-                let center = Point::from_xy(ox + orb_r * dx, oy + orb_r * dy);
-                let mut paint = Paint { anti_alias: true, ..Default::default() };
-                paint.shader = RadialGradient::new(
-                    center, center, orb_r * scale,
-                    vec![
-                        GradientStop::new(0.0, sk_color(color)),
-                        GradientStop::new(0.55, sk_color(Rgba8(color.0, color.1, color.2, color.3 / 2))),
-                        GradientStop::new(1.0, sk_color(transparent(color))),
-                    ],
-                    SpreadMode::Pad,
-                    Transform::identity(),
-                ).expect("valid pearl optical gradient");
-                pm.fill_path(&orb_path, &paint, FillRule::Winding, Transform::identity(), None);
-            };
-            for lobe in pearl_lobes(pal, orb_t) {
-                fill_glow(lobe.x, lobe.y, lobe.radius, lobe.color);
-            }
-            fill_glow(-0.08, -0.12, 0.62, Rgba8(255, 254, 250, 136));
-            fill_glow(0.45, 0.49, 0.43, Rgba8(255, 224, 211, 108));
-
-            let mut rim = Paint { anti_alias: true, ..Default::default() };
-            rim.set_color(sk_color(Rgba8(255, 255, 255, 174)));
-            pm.stroke_path(
-                &orb_path, &rim, &Stroke { width: 0.8, ..Default::default() },
-                Transform::identity(), None,
-            );
-            if let Some(crescent) = closed_smooth_path(&pearl_crescent(ox, oy, orb_r)) {
-                let mut spec = Paint { anti_alias: true, ..Default::default() };
-                spec.set_color(sk_color(Rgba8(255, 255, 255, 226)));
-                pm.fill_path(&crescent, &spec, FillRule::Winding, Transform::identity(), None);
-            }
-        }
-
-        // Delicate 5-bar waveform & crisp typography inside Listening / Gliding pills
-        if show_bars {
-            let bars = waveform_bar_heights(orb_l, orb_t);
-            let wave_colors = pearl_wave_colors(pal);
-            let bx0 = ox + orb_r + 18.0;
-            let max_bh = ch * 0.44;
-            for (i, &bh_norm) in bars.iter().enumerate() {
-                let bh = (max_bh * bh_norm).max(4.0);
-                let bx = bx0 + (i as f32) * 7.5;
-                let mut pb = PathBuilder::new();
-                pb.move_to(bx, oy - bh * 0.5);
-                pb.line_to(bx, oy + bh * 0.5);
-                if let Some(p) = pb.finish() {
-                    let mut bp = Paint { anti_alias: true, ..Default::default() };
-                    bp.set_color(sk_color(wave_colors[i]));
-                    pm.stroke_path(
-                        &p,
-                        &bp,
-                        &Stroke {
-                            width: 3.2,
-                            line_cap: LineCap::Round,
-                            ..Default::default()
-                        },
-                        Transform::identity(),
-                        None,
-                    );
-                }
-            }
-            let tx = bx0 + 48.0;
-            let badge_w = 50.0;
-            let badge_h = 24.0;
-            let bx = x + cw - badge_w - 14.0;
-            let by = oy - badge_h * 0.5;
-            if let Some(bp) = rounded_rect_path(bx, by, badge_w, badge_h, 12.0) {
-                let mut bgp = Paint { anti_alias: true, ..Default::default() };
-                bgp.set_color(Color::from_rgba8(pal.badge_bg.0, pal.badge_bg.1, pal.badge_bg.2, pal.badge_bg.3));
-                pm.fill_path(&bp, &bgp, FillRule::Winding, Transform::identity(), None);
-            }
-            draw_preview_text(
-                pm,
-                label,
-                tx as i32,
-                (y + 2.0) as i32,
-                (bx - tx - 8.0).max(40.0) as i32,
-                (ch - 4.0) as i32,
-                16,
-                pal.text_primary,
-                false,
-            );
-            if let Some(btxt) = badge {
-                draw_preview_text(
-                    pm,
-                    btxt,
-                    bx as i32,
-                    by as i32,
-                    badge_w as i32,
-                    badge_h as i32,
-                    12,
-                    pal.badge_text,
-                    true,
-                );
-            }
-        } else if !show_dot_only {
-            let tx = ox + orb_r + 14.0;
-            if let Some(stop_pill) = rounded_rect_path(x + cw - 34.0, oy - 11.0, 22.0, 22.0, 11.0) {
-                let mut sp = Paint { anti_alias: true, ..Default::default() };
-                sp.set_color(Color::from_rgba8(pal.badge_bg.0, pal.badge_bg.1, pal.badge_bg.2, pal.badge_bg.3));
-                pm.fill_path(&stop_pill, &sp, FillRule::Winding, Transform::identity(), None);
-            }
-            if let Some(sq) = rounded_rect_path(x + cw - 26.5, oy - 3.5, 7.0, 7.0, 1.5) {
-                let mut sp = Paint { anti_alias: true, ..Default::default() };
-                sp.set_color(Color::from_rgba8(pal.text_primary.0, pal.text_primary.1, pal.text_primary.2, 210));
-                pm.fill_path(&sq, &sp, FillRule::Winding, Transform::identity(), None);
-            }
-            draw_preview_text(
-                pm,
-                label,
-                tx as i32,
-                (y + 2.0) as i32,
-                (x + cw - 42.0 - tx).max(40.0) as i32,
-                (ch - 4.0) as i32,
-                15,
-                pal.text_primary,
-                false,
-            );
-        }
+    let ink = Rgba8(15, 23, 42, 255);
+    let slate = Rgba8(71, 85, 105, 255);
+    let blue = Rgba8(32, 92, 194, 255);
+    let label = |pm: &mut Pixmap, string: &str, bounds, size, weight, color, centered| {
+        text.draw(pm, PreviewText { text: string, bounds, size, weight, display: false,
+            centered, ink: PreviewInk::Solid(color) })
     };
+    let canvas = rounded_rect_path(0.0, 0.0, 1600.0, 900.0, 0.0).ok_or_else(invalid_shape)?;
+    fill(&mut pm, &canvas, &linear((0.0, 0.0), (1600.0, 900.0), &[
+        (0.0, Rgba8(238, 246, 255, 255)), (0.5, Rgba8(250, 251, 253, 255)), (1.0, Rgba8(255, 243, 236, 255)),
+    ])?);
+    glow(&mut pm, &canvas, 890.0, 225.0, 440.0, Rgba8(125, 211, 252, 58))?;
+    glow(&mut pm, &canvas, 1335.0, 580.0, 460.0, Rgba8(220, 169, 218, 49))?;
 
-    // Row 1 (Light Pearl Glass): Idle Dot, Compact Gliding Pill, Full Listening Voice Pill
-    draw_preview_text(&mut pm, "Luminous Pearl White Glass (Default)", 70, 20, 380, 26, 13, Rgba8(71, 85, 105, 220), false);
-    draw_capsule(&mut pm, 535.0, 34.0, 50.0, 22.0, light, 0.08, 0.4, false, true, "", None);
-    draw_capsule(&mut pm, 462.0, 106.0, 196.0, 40.0, light, 0.32, 1.2, false, false, "Gliding", None);
-    draw_capsule(&mut pm, 388.0, 196.0, 344.0, 52.0, light, 0.78, 2.4, true, false, "Listening…", Some("Esc"));
+    let (level, time) = (0.68, 1.2);
+    draw_preview_pearl(&mut pm, (119.0, 203.0), 40.0, light, level, time)?;
+    let title = PreviewText { text: "AI shouldn't hijack", bounds: [76, 273, 635, 86], size: 68.0,
+        weight: Bold, display: true, centered: false, ink: PreviewInk::Solid(ink) };
+    let accent = PreviewText { text: "your mouse.", bounds: [76, 350, 425, 86],
+        ink: PreviewInk::Horizontal(Rgba8(59, 98, 133, 255), Rgba8(124, 88, 122, 255)), ..title };
+    let size = title.size;
+    #[cfg(windows)]
+    let size = [title, accent].into_iter().try_fold(size, |current, row| -> WinglideResult<f32> {
+        let width = text.width(row)?;
+        let available = row.bounds[2] as f32 - 4.0;
+        let fitted = row.size * available / width;
+        if !current.is_finite() || !fitted.is_finite() { return Err(invalid_shape()); }
+        Ok(current.min(fitted))
+    })?;
+    for row in [title, accent] { text.draw(&mut pm, PreviewText { size, ..row })?; }
+    draw_preview_glass(&mut pm, [76, 468, 475, 46], 23.0, light, 18)?;
+    label(&mut pm, "WinGlide · ~3.7 MiB Rust MCP Server for Windows", [90, 468, 447, 46], 17.0, SemiBold, ink, true)?;
+    label(&mut pm, "Background Windows UI Automation · Visual Guide Arrows", [78, 548, 620, 34], 19.0, Regular, slate, false)?;
+    label(&mut pm, "Zero Python or Electron · MIT / Apache-2.0", [78, 581, 620, 34], 19.0, Regular, slate, false)?;
 
-    // Coach Soft-Halo + Self-Avoiding Curved Optical-Blue Arrow with crisp arrowhead (y=292..392)
-    if let Some(callout) = rounded_rect_path(430.0, 294.0, 132.0, 32.0, 16.0) {
-        let mut cp = Paint { anti_alias: true, ..Default::default() };
-        cp.set_color(Color::from_rgba8(255, 255, 255, 236));
-        pm.fill_path(&callout, &cp, FillRule::Winding, Transform::identity(), None);
-        let mut cb = Paint { anti_alias: true, ..Default::default() };
-        cb.set_color(Color::from_rgba8(37, 99, 235, 110));
-        pm.stroke_path(&callout, &cb, &Stroke { width: 1.2, ..Default::default() }, Transform::identity(), None);
+    desktop_window(&mut pm, [757.0, 226.0, 515.0, 374.0])?;
+    panel(&mut pm, [859.0, 233.0, 181.0, 34.0], 8.0, Rgba8(134, 192, 255, 230))?;
+    panel(&mut pm, [767.0, 280.0, 46.0, 307.0], 10.0, Rgba8(241, 245, 251, 255))?;
+    for i in 0..5 {
+        panel(&mut pm, [781.0, 299.0 + i as f32 * 36.0, 18.0, 18.0], 5.0,
+            if i == 0 { Rgba8(101, 158, 250, 255) } else { Rgba8(201, 213, 231, 255) })?;
     }
-    draw_preview_text(&mut pm, "Click Export", 430, 294, 132, 32, 13, Rgba8(17, 24, 39, 245), true);
-
-    if let Some(btn) = rounded_rect_path(724.0, 322.0, 152.0, 44.0, 12.0) {
-        let mut fill = Paint { anti_alias: true, ..Default::default() };
-        fill.set_color(Color::from_rgba8(255, 255, 255, 232));
-        pm.fill_path(&btn, &fill, FillRule::Winding, Transform::identity(), None);
-        let mut halo = Paint { anti_alias: true, ..Default::default() };
-        halo.set_color(Color::from_rgba8(37, 99, 235, 42));
-        pm.stroke_path(&btn, &halo, &Stroke { width: 10.0, ..Default::default() }, Transform::identity(), None);
-        let mut core = Paint { anti_alias: true, ..Default::default() };
-        core.set_color(Color::from_rgba8(37, 99, 235, 225));
-        pm.stroke_path(&btn, &core, &Stroke { width: 2.4, ..Default::default() }, Transform::identity(), None);
+    let tokens = [Rgba8(148, 120, 224, 190), Rgba8(72, 150, 244, 180),
+        Rgba8(55, 178, 144, 170), Rgba8(117, 139, 169, 135)];
+    for (row, indent) in [0, 1, 1, 2, 2, 1, 0, 0, 1, 2, 1, 0].into_iter().enumerate() {
+        let mut x = 838.0 + indent as f32 * 21.0;
+        for col in 0..[3, 4, 2, 4, 2, 1][row % 6] {
+            let width = [38.0, 69.0, 32.0, 86.0, 52.0][(row + col * 2) % 5];
+            panel(&mut pm, [x, 296.0 + row as f32 * 24.0, width, 8.0], 4.0, tokens[(row + col) % 4])?;
+            x += width + 10.0;
+        }
     }
-    draw_preview_text(&mut pm, "Export PDF", 724, 322, 152, 44, 14, Rgba8(30, 41, 59, 240), true);
-
-    let (ax, ay) = (566.0f32, 310.0f32);
-    let (cx, cy) = (648.0f32, 296.0f32);
-    let (bx, by) = (716.0f32, 342.0f32);
-    let (tx, ty) = (bx - cx, by - cy);
-    let tlen = (tx * tx + ty * ty).sqrt().max(1.0);
-    let (ux, uy) = (tx / tlen, ty / tlen);
-    let (px, py) = (-uy, ux);
-    let head_len = 13.5f32;
-    let head_half_w = 5.4f32;
-    let (base_x, base_y) = (bx - ux * head_len, by - uy * head_len);
-    let mut arc = PathBuilder::new();
-    arc.move_to(ax, ay);
-    arc.quad_to(cx, cy, base_x, base_y);
-    if let Some(ap) = arc.finish() {
-        let mut glow = Paint { anti_alias: true, ..Default::default() };
-        glow.set_color(Color::from_rgba8(37, 99, 235, 48));
-        pm.stroke_path(&ap, &glow, &Stroke { width: 8.5, line_cap: LineCap::Round, ..Default::default() }, Transform::identity(), None);
-        let mut line = Paint { anti_alias: true, ..Default::default() };
-        line.set_color(Color::from_rgba8(37, 99, 235, 238));
-        pm.stroke_path(&ap, &line, &Stroke { width: 3.0, line_cap: LineCap::Round, ..Default::default() }, Transform::identity(), None);
+    desktop_window(&mut pm, [1012.0, 334.0, 492.0, 350.0])?;
+    label(&mut pm, "Ops", [1044, 388, 145, 44], 26.0, Bold, ink, false)?;
+    panel(&mut pm, [1362.0, 395.0, 110.0, 32.0], 16.0, Rgba8(217, 249, 235, 255))?;
+    label(&mut pm, "✓  Verified", [1362, 395, 110, 32], 15.0, SemiBold, Rgba8(8, 117, 84, 255), true)?;
+    for (x, name, value, bg) in [(1044, "Completed", "128", Rgba8(237, 245, 255, 255)),
+                                (1264, "Success rate", "98.4%", Rgba8(243, 240, 255, 255))] {
+        panel(&mut pm, [x as f32, 448.0, 208.0, 78.0], 12.0, bg)?;
+        label(&mut pm, name, [x + 17, 455, 175, 24], 14.0, Medium, slate, false)?;
+        label(&mut pm, value, [x + 17, 477, 175, 39], 24.0, SemiBold, ink, false)?;
     }
-    let mut head = PathBuilder::new();
-    head.move_to(bx, by);
-    head.line_to(base_x + px * head_half_w, base_y + py * head_half_w);
-    head.line_to(base_x - px * head_half_w, base_y - py * head_half_w);
-    head.close();
-    if let Some(hp) = head.finish() {
-        let mut hp_paint = Paint { anti_alias: true, ..Default::default() };
-        hp_paint.set_color(Color::from_rgba8(37, 99, 235, 242));
-        pm.fill_path(&hp, &hp_paint, FillRule::Winding, Transform::identity(), None);
+    for (i, height) in [17.0, 23.0, 12.0, 28.0, 20.0, 33.0, 26.0, 39.0, 32.0, 43.0].into_iter().enumerate() {
+        panel(&mut pm, [1268.0 + i as f32 * 21.0, 579.0 - height, 13.0, height], 4.0, Rgba8(191, 207, 231, 205))?;
     }
+    draw_coach(&mut pm)?;
+    label(&mut pm, "Export PDF", [1286, 594, 179, 48], 18.0, SemiBold, blue, true)?;
+    label(&mut pm, "Click Export", [835, 473, 161, 43], 17.0, SemiBold, blue, true)?;
 
-    // Row 2 (Dark Adaptive Strip): Compact Gliding + Full Listening in Frosted Graphite
-    draw_preview_text(&mut pm, "Auto-Adaptive Dark Mode (Windows Dark Theme)", 70, 458, 420, 26, 13, Rgba8(148, 163, 184, 210), false);
-    draw_capsule(&mut pm, 220.0, 514.0, 196.0, 40.0, dark, 0.30, 1.0, false, false, "Gliding", None);
-    draw_capsule(&mut pm, 500.0, 508.0, 344.0, 52.0, dark, 0.72, 2.1, true, false, "Listening…", Some("Esc"));
+    let swatch = rounded_rect_path(931.0, 739.0, 574.0, 95.0, 24.0).ok_or_else(invalid_shape)?;
+    fill(&mut pm, &swatch, &linear((931.0, 739.0), (1505.0, 834.0), &[
+        (0.0, Rgba8(34, 43, 61, 255)), (0.32, Rgba8(63, 63, 91, 255)), (1.0, Rgba8(27, 31, 42, 255)),
+    ])?);
+    glow(&mut pm, &swatch, 999.0, 816.0, 113.0, Rgba8(104, 165, 255, 116))?;
+    label(&mut pm, "Auto-adapts to Windows Dark Mode", [1152, 739, 336, 95], 17.0, Medium, dark.text_primary, true)?;
 
+    let capsule = |pm: &mut Pixmap, bounds: [u32; 4], pal, listening| -> WinglideResult<()> {
+        let [x, y, w, h] = bounds.map(|v| v as f32);
+        draw_preview_glass(pm, bounds, h * 0.5, pal, 18)?;
+        let (dx, dy, radius) = pearl_layout(w, h);
+        draw_preview_pearl(pm, (x + dx, y + dy), radius, pal, level, time)?;
+        if w == h { return Ok(()); }
+        if listening {
+            let colors = pearl_wave_colors(pal);
+            for (i, bar) in waveform_bar_heights(level, time).into_iter().enumerate() {
+                let height = h * 0.44 * bar;
+                if !height.is_finite() { return Err(invalid_shape()); }
+                let height = height.max(4.0);
+                panel(pm, [x + dx + radius + 18.0 + i as f32 * 7.5, y + dy - height * 0.5, 3.6, height], 1.8, colors[i])?;
+            }
+            label(pm, "Listening…", [x as i32 + 119, y as i32, 178, h as i32], 20.0, SemiBold, pal.text_primary, true)?;
+            panel(pm, [x + w - 72.0, y + dy - 14.0, 52.0, 28.0], 14.0, pal.badge_bg)?;
+            label(pm, "Esc", [(x + w) as i32 - 72, y as i32, 52, h as i32], 14.0, Medium, pal.badge_text, true)?;
+        } else {
+            label(pm, "Gliding", [x as i32 + 40, y as i32, w as i32 - 80, h as i32], 17.0, Medium, pal.text_primary, true)?;
+            panel(pm, [x + w - 36.0, y + dy - 11.0, 22.0, 22.0], 11.0, pal.badge_bg)?;
+            panel(pm, [x + w - 29.0, y + dy - 4.0, 8.0, 8.0], 2.0, pal.badge_text)?;
+        }
+        Ok(())
+    };
+    capsule(&mut pm, [898, 106, 34, 34], light, false)?;
+    capsule(&mut pm, [952, 101, 210, 44], light, false)?;
+    capsule(&mut pm, [932, 194, 390, 60], light, true)?;
+    capsule(&mut pm, [951, 763, 184, 47], dark, false)?;
     pm.save_png(out_path)
         .map_err(|e| WinglideError::IoError(format!("save preview png {}: {e}", out_path.display())))
 }
 
-/// Renders crisp anti-aliased Segoe UI text onto `pm` using Win32 GDI alpha masking (no-op on non-Windows).
-fn draw_preview_text(
-    pm: &mut tiny_skia::Pixmap,
-    text: &str,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    px_height: i32,
-    color: Rgba8,
-    center: bool,
-) {
-    if text.is_empty() || w <= 2 || h <= 2 {
-        return;
-    }
-    #[cfg(windows)]
-    unsafe {
-        use windows::core::PCWSTR;
-        use windows::Win32::Foundation::RECT;
-        use windows::Win32::Graphics::Gdi::{
-            CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW,
-            GdiFlush, SelectObject, SetBkMode, SetTextColor, ANTIALIASED_QUALITY, BITMAPINFO,
-            BITMAPINFOHEADER, BI_RGB, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
-            DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER,
-            FF_SWISS, FW_SEMIBOLD, OUT_TT_PRECIS, TRANSPARENT,
-        };
-        let hdc = CreateCompatibleDC(None);
-        if hdc.is_invalid() {
-            return;
-        }
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-        let Ok(hbmp) = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
-            let _ = DeleteDC(hdc);
-            return;
-        };
-        if bits.is_null() {
-            let _ = DeleteObject(hbmp);
-            let _ = DeleteDC(hdc);
-            return;
-        }
-        let old_bmp = SelectObject(hdc, hbmp);
-        let slice = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
-        slice.fill(0);
-        let face: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
-        let hfont = CreateFontW(
-            -px_height,
-            0,
-            0,
-            0,
-            FW_SEMIBOLD.0 as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET.0 as u32,
-            OUT_TT_PRECIS.0 as u32,
-            CLIP_DEFAULT_PRECIS.0 as u32,
-            ANTIALIASED_QUALITY.0 as u32,
-            (DEFAULT_PITCH.0 | FF_SWISS.0) as u32,
-            PCWSTR(face.as_ptr()),
-        );
-        let old_font = if !hfont.is_invalid() {
-            Some(SelectObject(hdc, hfont))
-        } else {
-            None
-        };
-        SetBkMode(hdc, TRANSPARENT);
-        SetTextColor(hdc, windows::Win32::Foundation::COLORREF(0x00FF_FFFF));
-        let mut rc = RECT { left: 0, top: 0, right: w, bottom: h };
-        let mut wide: Vec<u16> = text.encode_utf16().collect();
-        let align = if center { DT_CENTER } else { DT_LEFT };
-        let _ = DrawTextW(
-            hdc,
-            &mut wide,
-            &mut rc,
-            align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-        );
-        let _ = GdiFlush();
-        let pm_w = pm.width() as i32;
-        let pm_h = pm.height() as i32;
-        let dst = pm.data_mut();
-        for sy in 0..h {
-            let dy = y + sy;
-            if dy < 0 || dy >= pm_h {
-                continue;
-            }
-            for sx in 0..w {
-                let dx = x + sx;
-                if dx < 0 || dx >= pm_w {
-                    continue;
-                }
-                let src_off = ((sy * w + sx) * 4) as usize;
-                let cov = slice[src_off].max(slice[src_off + 1]).max(slice[src_off + 2]);
-                if cov == 0 {
-                    continue;
-                }
-                let a = ((cov as u32 * color.3 as u32 + 127) / 255) as f32 / 255.0;
-                let inv = 1.0 - a;
-                let dst_off = ((dy * pm_w + dx) * 4) as usize;
-                let sr = color.0 as f32 * a;
-                let sg = color.1 as f32 * a;
-                let sb = color.2 as f32 * a;
-                dst[dst_off] = (sr + dst[dst_off] as f32 * inv).clamp(0.0, 255.0) as u8;
-                dst[dst_off + 1] = (sg + dst[dst_off + 1] as f32 * inv).clamp(0.0, 255.0) as u8;
-                dst[dst_off + 2] = (sb + dst[dst_off + 2] as f32 * inv).clamp(0.0, 255.0) as u8;
-                dst[dst_off + 3] = (255.0 * a + dst[dst_off + 3] as f32 * inv).clamp(0.0, 255.0) as u8;
-            }
-        }
-        if let Some(of) = old_font {
-            SelectObject(hdc, of);
-        }
-        if !hfont.is_invalid() {
-            let _ = DeleteObject(hfont);
-        }
-        SelectObject(hdc, old_bmp);
-        let _ = DeleteObject(hbmp);
-        let _ = DeleteDC(hdc);
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (pm, text, x, y, w, h, px_height, color, center);
-    }
-}
-
 fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<tiny_skia::Path> {
-    let r = radius.min(w * 0.5).min(h * 0.5).max(0.5);
+    if ![x, y, w, h, radius].into_iter().all(f32::is_finite) || w <= 0.0 || h <= 0.0 || radius < 0.0 {
+        return None;
+    }
+    let r = radius.min(w * 0.5).min(h * 0.5);
     let k = r * 0.5522848;
     let mut pb = tiny_skia::PathBuilder::new();
     pb.move_to(x + r, y);
@@ -1063,6 +797,217 @@ fn closed_smooth_path(pts: &[(f32, f32)]) -> Option<tiny_skia::Path> {
     pb.finish()
 }
 
+#[derive(Clone, Copy)]
+enum PreviewWeight { Regular, Medium, SemiBold, Bold }
+
+#[derive(Clone, Copy)]
+enum PreviewInk { Solid(Rgba8), Horizontal(Rgba8, Rgba8) }
+
+#[derive(Clone, Copy)]
+struct PreviewText<'a> {
+    text: &'a str,
+    bounds: [i32; 4],
+    size: f32,
+    weight: PreviewWeight,
+    display: bool,
+    centered: bool,
+    ink: PreviewInk,
+}
+
+#[cfg(not(windows))]
+struct PreviewTextRenderer;
+
+#[cfg(not(windows))]
+impl PreviewTextRenderer {
+    fn new() -> WinglideResult<Self> { Ok(Self) }
+
+    fn draw(&self, _: &mut Pixmap, spec: PreviewText<'_>) -> WinglideResult<()> {
+        let _ = (spec.text, spec.bounds, spec.size, spec.weight, spec.display, spec.centered);
+        match spec.ink {
+            PreviewInk::Solid(c) => { let _ = c; }
+            PreviewInk::Horizontal(a, b) => { let _ = (a, b); }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+use preview_type::{resolve_dwrite_family, PreviewTextRenderer};
+
+#[cfg(windows)]
+mod preview_type {
+    use super::{win_capsule::d2d_color, Pixmap, PreviewInk, PreviewText, PreviewWeight, WinglideError, WinglideResult};
+    use windows::core::{Interface, HSTRING};
+    use windows::Win32::Foundation::{BOOL, E_FAIL, E_INVALIDARG, RECT};
+    use windows::Win32::Graphics::{
+        Direct2D::{Common::*, *}, DirectWrite::*, Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+        Gdi::{CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, SelectObject,
+              BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ},
+    };
+
+    pub(super) fn resolve_dwrite_family(factory: &IDWriteFactory, preferred: &str) -> HSTRING {
+        let mut collection = None;
+        unsafe {
+            if factory.GetSystemFontCollection(&mut collection, false).is_ok() {
+                if let Some(fonts) = collection {
+                    for family in [preferred, "Segoe UI Variable", "Segoe UI"] {
+                        let name = HSTRING::from(family);
+                        let (mut index, mut exists) = (0, BOOL(0));
+                        if fonts.FindFamilyName(&name, &mut index, &mut exists).is_ok() && exists.as_bool() {
+                            return name;
+                        }
+                    }
+                }
+            }
+        }
+        HSTRING::from("Segoe UI")
+    }
+
+    #[derive(Default)]
+    struct Dib {
+        dc: HDC,
+        bitmap: HBITMAP,
+        previous: HGDIOBJ,
+    }
+
+    impl Drop for Dib {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.previous.is_invalid() { SelectObject(self.dc, self.previous); }
+                if !self.bitmap.is_invalid() { let _ = DeleteObject(self.bitmap); }
+                if !self.dc.is_invalid() { let _ = DeleteDC(self.dc); }
+            }
+        }
+    }
+
+    pub(super) struct PreviewTextRenderer {
+        dwrite: IDWriteFactory,
+        d2d: ID2D1Factory,
+        display_family: HSTRING,
+        text_family: HSTRING,
+    }
+
+    fn text_error(e: windows::core::Error) -> WinglideError {
+        WinglideError::PlatformError(format!("Preview typography: {e}"))
+    }
+
+    impl PreviewTextRenderer {
+        pub(super) fn new() -> WinglideResult<Self> {
+            unsafe {
+                let dwrite = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).map_err(text_error)?;
+                let d2d = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).map_err(text_error)?;
+                Ok(Self {
+                    display_family: resolve_dwrite_family(&dwrite, "Segoe UI Variable Display"),
+                    text_family: resolve_dwrite_family(&dwrite, "Segoe UI Variable Text"),
+                    dwrite, d2d,
+                })
+            }
+        }
+
+        unsafe fn format(&self, spec: PreviewText<'_>) -> windows::core::Result<IDWriteTextFormat> {
+            let family = if spec.display { &self.display_family } else { &self.text_family };
+            let weight = match spec.weight {
+                PreviewWeight::Regular => DWRITE_FONT_WEIGHT_REGULAR,
+                PreviewWeight::Medium => DWRITE_FONT_WEIGHT_MEDIUM,
+                PreviewWeight::SemiBold => DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                PreviewWeight::Bold => DWRITE_FONT_WEIGHT_BOLD,
+            };
+            let format = self.dwrite.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL, spec.size, &HSTRING::from("en-US"))?;
+            format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            format.SetTextAlignment(if spec.centered { DWRITE_TEXT_ALIGNMENT_CENTER } else { DWRITE_TEXT_ALIGNMENT_LEADING })?;
+            Ok(format)
+        }
+
+        pub(super) fn width(&self, spec: PreviewText<'_>) -> WinglideResult<f32> {
+            unsafe {
+                let format = self.format(spec).map_err(text_error)?;
+                let utf16: Vec<_> = spec.text.encode_utf16().collect();
+                let layout = self.dwrite.CreateTextLayout(&utf16, &format, spec.bounds[2] as f32,
+                    spec.bounds[3] as f32).map_err(text_error)?;
+                let mut metrics = DWRITE_TEXT_METRICS::default();
+                layout.GetMetrics(&mut metrics).map_err(text_error)?;
+                if !metrics.width.is_finite() || metrics.width <= 0.0 { return Err(text_error(E_FAIL.into())); }
+                Ok(metrics.width)
+            }
+        }
+
+        pub(super) fn draw(&self, pm: &mut Pixmap, spec: PreviewText<'_>) -> WinglideResult<()> {
+            let [x, y, w, h] = spec.bounds;
+            if !spec.size.is_finite() || spec.size <= 0.0 || x < 0 || y < 0 || w <= 0 || h <= 0
+                || x as u32 + w as u32 > pm.width() || y as u32 + h as u32 > pm.height() {
+                return Err(text_error(E_INVALIDARG.into()));
+            }
+            let extent = match spec.ink {
+                PreviewInk::Horizontal(..) => self.width(spec)?,
+                PreviewInk::Solid(_) => w as f32,
+            };
+            unsafe { self.rasterize(pm, spec, extent).map_err(text_error) }
+        }
+
+        unsafe fn rasterize(&self, pm: &mut Pixmap, spec: PreviewText<'_>, extent: f32) -> windows::core::Result<()> {
+            let [x, y, w, h] = spec.bounds;
+            let len = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(4))
+                .filter(|&n| n <= isize::MAX as usize).ok_or(E_INVALIDARG)?;
+            let mut dib = Dib { dc: CreateCompatibleDC(None), ..Default::default() };
+            if dib.dc.is_invalid() { return Err(E_FAIL.into()); }
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits = std::ptr::null_mut();
+            dib.bitmap = CreateDIBSection(dib.dc, &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
+            dib.previous = SelectObject(dib.dc, dib.bitmap);
+            if bits.is_null() || dib.previous.is_invalid() { return Err(E_FAIL.into()); }
+            let stride = pm.width() as usize * 4;
+            let origin = y as usize * stride + x as usize * 4;
+            let offset = |i: usize| origin + i / w as usize * stride + i % w as usize * 4;
+            for (i, pixel) in std::slice::from_raw_parts_mut(bits.cast::<[u8; 4]>(), len / 4).iter_mut().enumerate() {
+                let j = offset(i);
+                pixel.copy_from_slice(&pm.data()[j..j + 4]);
+                pixel.swap(0, 2);
+            }
+            let target = self.d2d.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+                dpiX: 96.0, dpiY: 96.0, ..Default::default()
+            })?;
+            target.BindDC(dib.dc, &RECT { left: 0, top: 0, right: w, bottom: h })?;
+            let format = self.format(spec)?;
+            let brush: ID2D1Brush = match spec.ink {
+                PreviewInk::Solid(c) => target.CreateSolidColorBrush(&d2d_color(c), None)?.cast()?,
+                PreviewInk::Horizontal(a, b) => {
+                    let stops = target.CreateGradientStopCollection(&[
+                        D2D1_GRADIENT_STOP { position: 0.0, color: d2d_color(a) },
+                        D2D1_GRADIENT_STOP { position: 1.0, color: d2d_color(b) },
+                    ], D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+                    target.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: D2D_POINT_2F { x: 0.0, y: 0.0 },
+                        endPoint: D2D_POINT_2F { x: extent, y: 0.0 },
+                    }, None, &stops)?.cast()?
+                }
+            };
+            let layout = D2D_RECT_F { left: 0.0, top: 0.0, right: w as f32, bottom: h as f32 };
+            let utf16: Vec<_> = spec.text.encode_utf16().collect();
+            target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            target.BeginDraw();
+            target.DrawText(&utf16, &format, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+            target.EndDraw(None, None)?;
+            GdiFlush().ok()?;
+            for (i, pixel) in std::slice::from_raw_parts(bits.cast::<[u8; 4]>(), len / 4).iter().enumerate() {
+                let j = offset(i);
+                pm.data_mut()[j..j + 4].copy_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
+            }
+            Ok(())
+        }
+    }
+}
+
 #[cfg(windows)]
 mod win_capsule {
     use super::*;
@@ -1091,6 +1036,7 @@ mod win_capsule {
     use windows::Win32::Graphics::Direct2D::{
         D2D1CreateFactory, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1, ID2D1PathGeometry,
         ID2D1RenderTarget, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_CAP_STYLE_ROUND,
+        D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
         D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_EXTEND_MODE_CLAMP,
         D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
         D2D1_LINE_JOIN_ROUND, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
@@ -1165,7 +1111,7 @@ mod win_capsule {
         }
     }
 
-    fn d2d_color(c: Rgba8) -> D2D1_COLOR_F {
+    pub(super) fn d2d_color(c: Rgba8) -> D2D1_COLOR_F {
         D2D1_COLOR_F {
             r: c.0 as f32 / 255.0,
             g: c.1 as f32 / 255.0,
@@ -1247,7 +1193,7 @@ mod win_capsule {
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
                 .map_err(|e| WinglideError::PlatformError(format!("DWriteCreateFactory: {e}")))?;
 
-            let family = HSTRING::from("Segoe UI Variable");
+            let family = super::resolve_dwrite_family(&dwrite, "Segoe UI Variable Text");
             let locale = HSTRING::from("en-US");
             let text_primary_fmt = dwrite
                 .CreateTextFormat(
@@ -1306,7 +1252,8 @@ mod win_capsule {
         island: ContainerVisual,
         geo: CompositionRoundedRectangleGeometry,
         backdrop: SpriteVisual,
-        tint: SpriteVisual,
+        host_backdrop_supported: bool,
+        host_backdrop_active: bool,
         content: SpriteVisual,
         surface: CompositionDrawingSurface,
     }
@@ -1315,6 +1262,7 @@ mod win_capsule {
         unsafe fn new(
             dev: &CompDevice, hwnd: HWND, pal: GlassPalette,
             surf_w: u32, surf_h: u32, center_x_in_window: f32,
+            host_backdrop_supported: bool,
         ) -> WinglideResult<Self> {
             let c = &dev.compositor;
             let desktop_interop: ICompositorDesktopInterop = c
@@ -1345,19 +1293,16 @@ mod win_capsule {
             let full = Vector2 { X: 1.0, Y: 1.0 };
             let backdrop = c.CreateSpriteVisual().map_err(|e| WinglideError::PlatformError(e.to_string()))?;
             let _ = backdrop.SetRelativeSizeAdjustment(full);
-            let tint = c.CreateSpriteVisual().map_err(|e| WinglideError::PlatformError(e.to_string()))?;
-            let _ = tint.SetRelativeSizeAdjustment(full);
             let content = c.CreateSpriteVisual().map_err(|e| WinglideError::PlatformError(e.to_string()))?;
             let _ = content.SetSize(Vector2 {
                 X: surf_w as f32,
                 Y: surf_h as f32,
             });
 
-            if let Ok(kids) = island.Children() {
-                let _ = kids.InsertAtTop(&backdrop);
-                let _ = kids.InsertAtTop(&tint);
-                let _ = kids.InsertAtTop(&content);
-            }
+            island.Children().and_then(|kids| {
+                kids.InsertAtTop(&backdrop)?;
+                kids.InsertAtTop(&content)
+            }).map_err(|e| WinglideError::PlatformError(format!("Attach capsule visuals: {e}")))?;
 
             let surface = dev
                 .graphics
@@ -1383,35 +1328,31 @@ mod win_capsule {
                 island,
                 geo,
                 backdrop,
-                tint,
+                host_backdrop_supported,
+                host_backdrop_active: false,
                 content,
                 surface,
             };
-            tree.apply_palette(dev, pal);
+            tree.apply_palette(dev, pal)
+                .map_err(|e| WinglideError::PlatformError(format!("Apply capsule backdrop: {e}")))?;
             Ok(tree)
         }
 
-        unsafe fn apply_palette(&mut self, dev: &CompDevice, pal: GlassPalette) {
+        unsafe fn apply_palette(&mut self, dev: &CompDevice, pal: GlassPalette) -> windows::core::Result<()> {
             let c = &dev.compositor;
-            if system_transparency_enabled() {
-                if let Ok(hb) = c.CreateHostBackdropBrush() {
-                    if let Ok(br) = hb.cast::<CompositionBrush>() {
-                        let _ = self.backdrop.SetBrush(&br);
-                    }
-                }
-                if let Ok(tb) = c.CreateColorBrushWithColor(ui_color(pal.glass_top)) {
-                    if let Ok(br) = tb.cast::<CompositionBrush>() {
-                        let _ = self.tint.SetBrush(&br);
-                    }
-                }
-            } else {
-                let _ = self.backdrop.SetBrush(None::<&CompositionBrush>);
-                if let Ok(tb) = c.CreateColorBrushWithColor(ui_color(pal.solid_fallback)) {
-                    if let Ok(br) = tb.cast::<CompositionBrush>() {
-                        let _ = self.tint.SetBrush(&br);
-                    }
+            if self.host_backdrop_supported && system_transparency_enabled() {
+                let native = c.CreateHostBackdropBrush()
+                    .and_then(|b| b.cast::<CompositionBrush>())
+                    .and_then(|b| self.backdrop.SetBrush(&b));
+                if native.is_ok() {
+                    self.host_backdrop_active = true;
+                    return Ok(());
                 }
             }
+            let fallback = c.CreateColorBrushWithColor(ui_color(pal.solid_fallback))?;
+            self.backdrop.SetBrush(&fallback.cast::<CompositionBrush>()?)?;
+            self.host_backdrop_active = false;
+            Ok(())
         }
 
         unsafe fn update_geometry(&self, cw: f32, ch: f32, radius: f32) -> windows::core::Result<()> {
@@ -1454,6 +1395,7 @@ mod win_capsule {
                 M32: offset.y as f32,
             });
             ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
 
             // Top-lit overhead lens depth sheen + crisp 1px specular glass border
@@ -1468,44 +1410,6 @@ mod win_capsule {
                 radiusX: r,
                 radiusY: r,
             };
-            let stops = [
-                D2D1_GRADIENT_STOP {
-                    position: 0.0,
-                    color: D2D1_COLOR_F {
-                        r: 1.0,
-                        g: 1.0,
-                        b: 1.0,
-                        a: if pal.is_light { 0.24 } else { 0.08 },
-                    },
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 1.0,
-                    color: D2D1_COLOR_F {
-                        r: 0.0,
-                        g: 0.0,
-                        b: 0.0,
-                        a: if pal.is_light { 0.03 } else { 0.14 },
-                    },
-                },
-            ];
-            let rt_grad = ctx.cast::<ID2D1RenderTarget>();
-            if let Some(sc) = rt_grad.as_ref().ok()
-                .and_then(|rt| rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok())
-            {
-                if let Ok(grad) = ctx.CreateLinearGradientBrush(
-                    &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                        startPoint: D2D_POINT_2F { x: 0.0, y: 0.0 },
-                        endPoint: D2D_POINT_2F { x: 0.0, y: ch_dip },
-                    },
-                    None,
-                    &sc,
-                ) {
-                    ctx.FillRoundedRectangle(&body_rr, &grad);
-                }
-            }
-            if let Ok(rim) = ctx.CreateSolidColorBrush(&d2d_color(pal.rim_specular), None) {
-                ctx.DrawRoundedRectangle(&body_rr, &rim, 1.15, None);
-            }
 
             let listening = matches!(state, CapsuleVisualState::Listening { .. });
             let active = listening || matches!(state, CapsuleVisualState::Gliding { .. });
@@ -1537,9 +1441,32 @@ mod win_capsule {
 
             let loudness = if loudness.is_finite() { loudness.clamp(0.0, 1.0) } else { 0.0 };
             let (ox, oy, orb_r) = pearl_layout(cw_dip, ch_dip);
-            let paint_pearl = || -> windows::core::Result<()> {
-                let rt = rt_grad?;
+            let paint_glass_and_pearl = || -> windows::core::Result<()> {
+                let rt = ctx.cast::<ID2D1RenderTarget>()?;
                 let stop = |(position, color)| D2D1_GRADIENT_STOP { position, color: d2d_color(color) };
+                let vertical = |top, bottom| {
+                    let stops = rt.CreateGradientStopCollection(
+                        &[stop((0.0, top)), stop((1.0, bottom))], D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP,
+                    )?;
+                    ctx.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: D2D_POINT_2F { x: 0.0, y: 0.0 },
+                        endPoint: D2D_POINT_2F { x: 0.0, y: ch_dip },
+                    }, None, &stops)
+                };
+                if self.host_backdrop_active {
+                    ctx.FillRoundedRectangle(&body_rr, &vertical(pal.glass_top, pal.glass_bottom)?);
+                }
+                let sheen = if pal.is_light { 0.16 } else { 0.06 };
+                let white = Rgba8(255, 255, 255, (255.0 * sheen) as u8);
+                ctx.FillRoundedRectangle(&body_rr, &vertical(white, transparent(white))?);
+                let hairline = ctx.CreateSolidColorBrush(&d2d_color(pal.rim_hairline), None)?;
+                ctx.DrawRoundedRectangle(&body_rr, &hairline, 1.0, None);
+                let inner = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F { left: 1.5, top: 1.5, right: cw_dip - 1.5, bottom: ch_dip - 1.5 },
+                    radiusX: r - 1.0, radiusY: r - 1.0,
+                };
+                let rim = vertical(pal.rim_specular, transparent(pal.rim_specular))?;
+                ctx.DrawRoundedRectangle(&inner, &rim, 1.15, None);
                 if active {
                     let film_stops = pearl_rim_stops(pal).map(stop);
                     let sc = rt.CreateGradientStopCollection(&film_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
@@ -1594,7 +1521,7 @@ mod win_capsule {
                 ctx.FillGeometry(&crescent, &spec, None);
                 Ok(())
             };
-            if let Err(error) = paint_pearl() {
+            if let Err(error) = paint_glass_and_pearl() {
                 let _ = interop.EndDraw();
                 eprintln!("Direct2D pearl rendering failed: {error}");
                 return false;
@@ -1824,12 +1751,12 @@ mod win_capsule {
 
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
             let on = BOOL(1);
-            let _ = DwmSetWindowAttribute(
+            let host_backdrop_supported = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_USE_HOSTBACKDROPBRUSH,
                 (&on as *const BOOL).cast(),
                 std::mem::size_of::<BOOL>() as u32,
-            );
+            ).is_ok();
             let affinity = if is_demo_visible_in_capture() {
                 WDA_NONE
             } else {
@@ -1858,6 +1785,7 @@ mod win_capsule {
                 win_w_px as u32,
                 win_h_px as u32,
                 center_x_in_window,
+                host_backdrop_supported,
             )?;
 
             RegisterHotKey(hwnd, HOTKEY_MAIN_ID, HOT_KEY_MODIFIERS(mods), vk).map_err(|e| {
@@ -1911,10 +1839,15 @@ mod win_capsule {
 
                 let now_ms = crate::types::now_epoch_ms();
                 if msg.message == WM_APP_THEME_REFRESH {
-                    palette = GlassPalette::resolve(theme_pref);
-                    tree.apply_palette(&dev, palette);
-                    if !tree.paint(&dev, palette, dpi_scale, sp_w.x, sp_h.x, &state, animation_time) {
-                        eprintln!("Capsule theme repaint failed");
+                    let next_palette = GlassPalette::resolve(theme_pref);
+                    match tree.apply_palette(&dev, next_palette) {
+                        Ok(()) => {
+                            palette = next_palette;
+                            if !tree.paint(&dev, palette, dpi_scale, sp_w.x, sp_h.x, &state, animation_time) {
+                                eprintln!("Capsule theme repaint failed");
+                            }
+                        }
+                        Err(e) => eprintln!("Capsule backdrop refresh failed: {e}"),
                     }
                 }
 
@@ -2227,5 +2160,66 @@ mod tests {
         assert!(p.is_light);
         assert!(p.glass_top.0 >= 245 && p.glass_top.1 >= 245 && p.glass_top.2 >= 245);
         assert!(p.text_primary.0 < 30 && p.text_primary.1 < 30);
+        assert!(p.glass_top.3 < 150);
+        assert!(p.glass_bottom.3 < 160);
+        assert!(p.solid_fallback.3 > p.glass_bottom.3);
+    }
+
+    #[test]
+    fn dark_glass_is_translucent_and_has_a_readable_fallback() {
+        let p = GlassPalette::frosted_dark();
+        assert!(!p.is_light);
+        assert!(p.glass_top.3 < 150);
+        assert!(p.glass_bottom.3 < 170);
+        assert!(p.solid_fallback.3 > p.glass_bottom.3);
+    }
+
+    #[test]
+    fn preview_png_is_a_nonblank_1600_by_900_hero() {
+        let path = std::env::temp_dir().join(format!("winglide-hero-{}-{}.png", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        render_capsule_preview_sheet_png(&path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).unwrap().to_rgba8();
+        assert_eq!(image.dimensions(), (1600, 900));
+        let first = *image.get_pixel(0, 0);
+        assert!(image.pixels().any(|pixel| *pixel != first));
+        let (mut darkest, mut brightest) = (u16::MAX, 0u16);
+        for pixel in image.pixels() {
+            let [r, g, b, a] = pixel.0;
+            assert_eq!(a, 255);
+            let brightness = r as u16 + g as u16 + b as u16;
+            darkest = darkest.min(brightness);
+            brightest = brightest.max(brightness);
+        }
+        assert!(brightest - darkest > 300);
+    }
+
+    #[test]
+    fn preview_blur_softens_a_real_edge_and_preserves_uniform_color() {
+        let mut pm = Pixmap::new(64, 32).unwrap();
+        pm.fill(Color::WHITE);
+        for row in pm.pixels_mut().as_chunks_mut::<64>().0 {
+            for pixel in &mut row[..32] {
+                *pixel = tiny_skia::PremultipliedColorU8::from_rgba(0, 0, 0, 255).unwrap();
+            }
+        }
+        let original = pm.data().to_vec();
+        let blurred = blur_region_rgba(&pm, 8, 4, 48, 24, 12).unwrap();
+        assert_eq!(pm.data(), original.as_slice());
+        let channel = |x: usize| blurred.data()[(12 * 48 + x) * 4];
+        assert_eq!(channel(0), 0);
+        assert_eq!(channel(47), 255);
+        assert!(channel(23) > 0 && channel(24) < 255 && channel(23) <= channel(24));
+        assert!(blurred.pixels().iter().all(|p| p.alpha() == 255));
+        assert_eq!(blur_region_rgba(&pm, 0, 0, 64, 32, 0).unwrap().data(), original);
+        let corner = blur_region_rgba(&pm, 0, 0, 8, 8, 12).unwrap();
+        assert!(corner.pixels().iter().all(|p| *p == pm.pixels()[0]));
+        assert!(blur_region_rgba(&pm, 32, 0, 1, 1, 12).unwrap().data()[0] < 255);
+        for (x, y, w, h) in [(0, 0, 0, 1), (0, 0, 1, 0), (63, 31, 2, 2), (u32::MAX, 0, 1, 1)] {
+            assert!(blur_region_rgba(&pm, x, y, w, h, 1).is_err());
+        }
     }
 }

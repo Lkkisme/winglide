@@ -2,32 +2,76 @@
 
 # WinGlide
 
-**A Windows desktop MCP server written in Rust, with visual guidance and an optional voice orb for Claude, Codex, Cursor and local Ollama workflows.**
+**AI shouldn't hijack your mouse.**
 
-[English](README.md) · [简体中文](README_CN.md)
+A ~3.7 MiB standalone Rust MCP server & translucent liquid-glass voice orb for Windows 10/11 — control supported desktop apps in the background via official UI Automation without Python or Electron.
+
+[English](README.md) · [简体中文](README_CN.md) · [SKILL.md](SKILL.md)
 
 [![CI](https://github.com/Lkkisme/winglide/actions/workflows/ci.yml/badge.svg)](https://github.com/Lkkisme/winglide/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Lkkisme/winglide?color=2563EB&label=Release)](https://github.com/Lkkisme/winglide/releases)
 [![Platform](https://img.shields.io/badge/Windows-10%2F11%20x64%20%7C%20ARM64-2563EB?logo=windows)](https://github.com/Lkkisme/winglide/releases)
 [![License](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-16A34A)](LICENSE-MIT)
 
-<br/>
-<img src="docs/hero_preview.png" alt="WinGlide pearl-white frosted glass orb, live waveform, curved optical-blue Coach arrow, and Windows Dark Mode adaptation" width="100%" />
+**[Download Windows x64 (.exe)](https://github.com/Lkkisme/winglide/releases/latest/download/winglide-win32-x64.exe)** · [ARM64](https://github.com/Lkkisme/winglide/releases/latest/download/winglide-win32-arm64.exe) · [Claude Desktop .mcpb](https://github.com/Lkkisme/winglide/releases/latest/download/winglide-win32-x64.mcpb)
+
+<img src="docs/hero_preview.png" alt="WinGlide liquid-glass voice orb, background desktop automation, curved Coach arrow and dark-mode adaptation" width="100%" />
 
 </div>
 
-Connect Claude Desktop, Codex, Cursor or VS Code to Windows applications without installing a Python or Node runtime.
+## See it in action
 
-**WinGlide** is written in Rust and distributed as a standalone Windows 10/11 executable (about 3.66 MiB x64 / estimated 3.2 MiB ARM64). It uses UI Automation, `PrintWindow`, Windows Graphics Capture, DXGI, Direct2D and WASAPI.
+<img src="docs/demo_preview.gif" alt="WinGlide 1x live real-app split-screen demo — Chrome stays focused on the left while Windows 11 Calculator and Microsoft Edge run in the background with zero mouse hijack" width="100%" />
 
----
+### Measured Real Windows 11 App Support (v0.1.2, unmodified stock apps)
+
+| Real Windows 11 App | Action Tested | Pure Background (`allow_foreground_fallback=false`) | Cursor Moved | Latency | Notes |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| **Windows 11 Notepad** | Background text entry (76 chars) | **Pass (`background_uia`)** | **`0 px`** | **`96 ms`** | `0` focus-steal ticks (true silent write) |
+| **Windows 11 Calculator** | Click `7 × 6 =` (4/4 buttons) | **Pass (`background_uia`)** | **`0 px`** | **`252–300 ms`** | WinUI briefly self-activates (~90–110 ms), then focus auto-restores |
+| **Windows 11 File Explorer** | Toolbar button click (68 tags) | **Pass (`background_uia`)** | **`0 px`** | **`499 ms`** | Auto-restores foreground after brief self-activation |
+| **Microsoft Edge** | Click live webpage link (`example.com`) | **Pass (`background_uia`)** | **`0 px`** | **`365 ms`** | Works directly on standard links exposed in Edge UIA |
+| **Microsoft Excel** | Ribbon tab switch / Formula bar typing | **Ribbon: Pass** / **Formula bar: Fallback** | **`0 px`** (Ribbon) / fallback flash | **`512 ms`** (Ribbon) | Ribbon tabs work in background; custom-drawn cells/formula bar require `allow_foreground_fallback=true` (guarded flash-and-restore) |
+| **Visual Studio Code** | Sidebar tab click (Electron) | **Requires `allow_foreground_fallback=true`** | `0 px` (bg) / fallback flash | `1.62 s` (incl. `900 ms` warning) | Guarded amber countdown + atomic flash-and-restore |
+
+## Quick Start — Ask your AI agent to install it
+
+```text
+Read https://raw.githubusercontent.com/Lkkisme/winglide/main/SKILL.md and install WinGlide on this Windows PC.
+```
+
+## Try it offline in 10 seconds
+
+Download the executable above into an empty folder. Open PowerShell there with GitHub CLI installed and authenticated. Verification requires a network connection; the demo needs no network or API key.
+
+```powershell
+gh attestation verify .\winglide-win32-x64.exe --repo Lkkisme/winglide
+if ($? -and $LASTEXITCODE -eq 0) { Rename-Item -LiteralPath .\winglide-win32-x64.exe -NewName winglide.exe -ErrorAction Stop; .\winglide.exe demo } else { throw "Build provenance verification failed" }
+```
+
+On ARM64, substitute `winglide-win32-arm64.exe` on both lines. You can also check the release's [SHA256SUMS.txt](https://github.com/Lkkisme/winglide/releases/latest/download/SHA256SUMS.txt).
+
+**Prefer double-clicking?** After verification, open the executable directly. With no arguments and an interactive console, WinGlide runs the offline demo and waits for Enter before closing. Piped stdin or `--stdio` starts the MCP server instead.
+
+The demo opens a local Win32 window and shows the curved Coach arrow, unfocused background text entry while your mouse stays free, the `Alt+Q` Revision Fence dropping a stale in-flight decision, and the `900 ms` amber takeover countdown (move your mouse to cancel).
+
+```powershell
+.\winglide.exe orb               # launch the floating voice / steer orb
+.\winglide.exe preview           # render the offline hero illustration
+```
+
+Add `--demo-visible-in-capture` to `demo` or `orb` to include the overlays in a recording.
+
+**Measured release sizes:** `3.68 MiB` x64 (v0.1.2 local build; v0.1.1 ARM64 baseline `3.30 MiB`). No Python, Node or Electron runtime required. Windows releases are unsigned; GitHub Sigstore build provenance is available and SignPath Foundation enrollment is pending.
 
 ## How it works
+
+WinGlide uses Windows UI Automation, `PrintWindow`, Windows Graphics Capture, DXGI, Direct2D, DirectWrite and WASAPI.
 
 **Background-first control for supported UI Automation controls.**
 Bind a window (`bind_bg`) to click, scroll, navigate native menus and enter text with readback verification where supported. WinGlide uses `PrintWindow` or Windows Graphics Capture for off-screen images. Support varies across applications and controls.
 
-For a custom canvas or other unsupported target on a bound window, foreground fallback requires `allow_foreground_fallback=true`. WinGlide warns you 900 ms in advance by default and checks for human mouse and keyboard input during the countdown.
+For a custom canvas or other unsupported target on a bound window, foreground fallback requires `allow_foreground_fallback=true`. By default, WinGlide shows a 900 ms amber warning. Human mouse or keyboard input during the countdown cancels the takeover.
 
 **Guide mode (`--mode guide`): visual navigation without clicks.**
 Guide draws Coach arrows and callouts, requests capture exclusion through `WDA_EXCLUDEFROMCAPTURE`, and blocks clicks, keystrokes, launches and mutating script calls.
@@ -37,26 +81,6 @@ Uploading a downscaled 4K screenshot on every step wastes cloud vision tokens an
 
 **White frosted-glass voice & steer orb (`winglide orb`).**
 Hold `Alt+Q` to speak a course correction, or tap once to lock hands-free (`Esc` cancels). Rendered natively via Windows 11 `DWMWA_USE_HOSTBACKDROPBRUSH` + `Windows.UI.Composition` `HostBackdropBrush` + Direct2D/DirectWrite and event-driven WASAPI. Default is luminous pearl-white frosted glass that follows Windows Light/Dark theme changes, stops its render timer and audio stream when idle, and connects to local Whisper-compatible HTTP endpoints (`WINGLIDE_STT_URL`), Groq, OpenAI, or Gemini.
-
----
-
-## Try it offline in 10 seconds (no API key)
-
-Download [`winglide-win32-x64.exe`](https://github.com/Lkkisme/winglide/releases/latest) and run these commands in PowerShell from the download folder. On ARM64 substitute `winglide-win32-arm64.exe`.
-
-```powershell
-Rename-Item -LiteralPath .\winglide-win32-x64.exe -NewName winglide.exe
-.\winglide.exe demo
-```
-
-It opens a local Win32 window and runs through the curved Coach arrow, unfocused background text entry while your mouse stays free, the `Alt+Q` Revision Fence dropping a stale in-flight decision, and the `900 ms` amber takeover countdown (move your mouse to cancel).
-
-```powershell
-.\winglide.exe orb               # launch floating white frosted-glass voice / steer orb
-.\winglide.exe preview           # render local PNG preview of orb & Coach states
-```
-
-*(Add `--demo-visible-in-capture` when recording screen demos so capture-invisible overlays appear in your recording.)*
 
 ---
 
@@ -70,7 +94,7 @@ Move `winglide.exe` to a stable folder first and open PowerShell there. `init` r
 
 Scans installed MCP clients, saves a `.bak` backup before modifying any file, and registers `winglide --stdio`:
 
-- **Claude Desktop** — standard installer and Microsoft Store MSIX sandbox path (`%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\`), or double-click [`winglide-win32-x64.mcpb`](https://github.com/Lkkisme/winglide/releases/latest) to install without a terminal.
+- **Claude Desktop** — standard installer and Microsoft Store MSIX sandbox path (`%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\`), or double-click [`winglide-win32-x64.mcpb`](https://github.com/Lkkisme/winglide/releases/latest/download/winglide-win32-x64.mcpb) to install without a terminal.
 - **Claude Code** (`~/.claude.json`), **OpenAI Codex CLI** (`~/.codex/config.toml`), **Cursor** (`~/.cursor/mcp.json`), and **VS Code** (`%APPDATA%\Code\User\mcp.json`).
 
 Run `.\winglide.exe doctor` to check detected clients, or build from source:
@@ -93,6 +117,7 @@ cargo build --release --locked
   - **`review`** *(default)*: Confirms every background launch and recognized high-risk actions such as Delete, Pay, Export and Overwrite. Press `Enter` to approve; cancellation or timeout blocks execution.
   - **`auto`**: Permits autonomous actions subject to remaining safeguards.
   - **`--read-only`**: Blocks desktop changes. Like Guide, it leaves minimized windows minimized during snapshots.
+- **Passwords**: WinGlide refuses automated entry into detected password fields. Enter passwords manually.
 - **Input hooks**: Live `winglide --stdio` and `winglide demo` use `WH_KEYBOARD_LL` and `WH_MOUSE_LL` for human-input yield, confirmation keys and Double-`Esc` emergency stop. The agent cannot clear the stop; restart after human review. Hook keystrokes are never logged or transmitted. `orb` uses `RegisterHotKey` only; dry-run installs no hooks.
 - **Snapshots**: The MCP client receives images in memory by default. `save_image:true` or `WINGLIDE_SAVE_CAPTURES=1` also saves JPEGs under `%TEMP%\winglide\captures`. Explicit `save_image:false` overrides the environment.
 - **Clipboard privacy**: Transactional paste sets Windows' `ExcludeClipboardContentFromMonitorProcessing` and `CanIncludeInClipboardHistory = 0` flags and restores your previous clipboard afterward so pasted text stays out of `Win+V` history.
@@ -110,6 +135,8 @@ $env:WINGLIDE_LOCAL_ONLY = "1"
 $env:OLLAMA_HOST = "http://127.0.0.1:11434"
 $env:WINGLIDE_OLLAMA_MODEL = "qwen2.5vl:7b"
 ```
+
+`WINGLIDE_LOCAL_ONLY=1` restricts vision requests to loopback Ollama or a configured loopback OpenAI-compatible endpoint. Hosted vision and voice providers process requests remotely.
 
 The server must inherit these settings. Restart the GUI client from this shell or set its MCP server environment explicitly. Local-only voice transcription needs a separate loopback `WINGLIDE_STT_URL`. Local-only does not govern the MCP client's own data handling.
 
