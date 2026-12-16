@@ -71,7 +71,7 @@ WinGlide uses Windows UI Automation, `PrintWindow`, Windows Graphics Capture, DX
 | Background Gliding (`bind_bg`) | Guide Mode (`--mode guide`) | Voice Steer (`Alt+Q`) |
 | :---: | :---: | :---: |
 | <img src="docs/mode_background.gif" alt="Background Gliding — your cursor stays in main.rs while Export PDF completes in the background" width="100%" /> | <img src="docs/mode_guide.gif" alt="Guide Mode — curved glowing Coach arrow points to Export PDF with zero clicks" width="100%" /> | <img src="docs/mode_voice.gif" alt="Voice Steer Alt+Q — luminous pearl-glass capsule listens for live mid-flight course corrections" width="100%" /> |
-| Automate supported controls in the background while your mouse stays yours. | Draw curved Coach arrows and callouts only — zero clicks or state changes. | Hold `Alt+Q` to steer an active `winglide_fast_loop` session mid-flight (with configured STT). |
+| Automate supported controls in the background while your mouse stays yours. | Draw curved Coach arrows and callouts only — zero clicks or state changes. | Tap `Alt+Q` to start speaking, then tap again to send a correction to an active `winglide_fast_loop` session (configured STT required). |
 
 **Background-first control for supported UI Automation controls.**
 Bind a window (`bind_bg`) to click, scroll, navigate native menus and enter text with readback verification where supported. WinGlide uses `PrintWindow` or Windows Graphics Capture for off-screen images. Support varies across applications and controls.
@@ -85,7 +85,10 @@ Guide draws Coach arrows and callouts, requests capture exclusion through `WDA_E
 Uploading a downscaled 4K screenshot on every step wastes cloud vision tokens and blurs 10 pt labels for local `7B/8B` Ollama models. In foreground `winglide_fast_loop` runs without a bound window, WinGlide reads DXGI hardware dirty rectangles after the first step and can send a native 1:1 crop when the padded change bounds fit within one-third of the screen. Separately, `winglide_snapshot` supports optional `since_epoch` UI control diffs.
 
 **White frosted-glass voice & steer orb (`winglide orb`).**
-Hold `Alt+Q` to speak a course correction into an active `winglide_fast_loop` session, or tap once to lock hands-free (`Esc` cancels; requires configured voice transcription). Rendered natively via Windows 11 `DWMWA_USE_HOSTBACKDROPBRUSH` + `Windows.UI.Composition` `HostBackdropBrush` + Direct2D/DirectWrite and event-driven WASAPI. Default is luminous pearl-white frosted glass that follows Windows Light/Dark theme changes, stops its render timer and audio stream when idle, and connects to local Whisper-compatible HTTP endpoints (`WINGLIDE_STT_URL`), Groq, OpenAI, or Gemini.
+
+WinGlide runs in the bottom-right Windows system tray and keeps the floating capsule completely hidden while idle. Tap `Alt+Q` or left-click the tray icon to start recording; tap again to stop and send. Press `Esc` to cancel. Right-click the tray icon to check the microphone and STT configuration or quit.
+
+The capsule shows live microphone activity and transcription availability. With configured STT, voice corrections can steer an active `winglide_fast_loop` session. Transcription supports local Whisper-compatible HTTP endpoints (`WINGLIDE_STT_URL`), Groq (`GROQ_API_KEY`), OpenAI, or Gemini. Native Windows Composition, Direct2D/DirectWrite and event-driven WASAPI provide light/dark frosted glass with no idle recording or animation timer.
 
 ---
 
@@ -190,7 +193,7 @@ Every release includes GitHub Sigstore Build Provenance from the [release workfl
 gh attestation verify winglide-win32-x64.exe --repo Lkkisme/winglide
 ```
 
-Windows binaries are currently unsigned while free Authenticode signing through [SignPath Foundation](https://signpath.org/) is pending enrollment, so Windows SmartScreen may show an unknown-publisher prompt. See the [Code Signing & Privacy Policy](SECURITY.md#code-signing-policy).
+Windows binaries are currently unsigned, so Windows SmartScreen may show an unknown-publisher prompt. Verify releases using GitHub Sigstore Build Provenance and the published `SHA256SUMS.txt`. See the [Code Signing & Privacy Policy](SECURITY.md#code-signing-policy).
 
 ## License
 

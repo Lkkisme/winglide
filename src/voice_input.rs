@@ -1,4 +1,4 @@
-//! Pure-Rust event-driven WASAPI push-to-talk audio capture, gain-invariant relative loudness
+//! Pure-Rust event-driven WASAPI tap-to-toggle audio capture, gain-invariant relative loudness
 //! tracking, zero-weight P10 adaptive silence trimming, and unified BYOK / local HTTP STT routing.
 //!
 //! Design invariants:
@@ -18,15 +18,12 @@ use std::time::{Duration, Instant};
 
 /// Target sample rate for compact speech-to-text upload (16 kHz mono 16-bit PCM WAV).
 pub const TARGET_STT_SAMPLE_RATE: u32 = 16_000;
-/// Maximum single push-to-talk utterance duration to bound RAM (120 seconds).
+/// Maximum single tap-to-toggle utterance duration to bound RAM (120 seconds).
 pub const MAX_UTTERANCE_SECS: usize = 120;
 /// Dead-mic signal threshold (`-65 dBFS`, above quiet room thermal floor, catches all-zero streams).
 pub const DEAD_MIC_PEAK_THRESHOLD: f32 = 0.00056;
 /// Continuous dead-mic duration before surfacing a gentle "Mic muted?" notice.
 pub const DEAD_MIC_WARN_SECS: f32 = 3.0;
-/// Hold-vs-tap split threshold (ms): holding `>= 300ms` commits on key release; tapping `< 300ms`
-/// latches hands-free dictation until the next hotkey tap or `Esc`.
-pub const HOLD_TO_TALK_THRESHOLD_MS: u64 = 300;
 
 /// Gain-invariant relative loudness envelope for 60 fps liquid orb animation.
 ///
@@ -110,11 +107,10 @@ impl SignalWatch {
     }
 }
 
-/// Zero-hook dual-mode trigger state machine (Long-hold = Push-to-Talk, Short-tap = Hands-free lock).
+/// Zero-hook single-tap recording toggle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TriggerState {
     Idle,
-    Holding { started_ms: u64 },
     HandsFreeLocked,
 }
 
@@ -122,7 +118,6 @@ pub enum TriggerState {
 pub enum TriggerAction {
     None,
     StartListening,
-    EnterHandsFree,
     CommitAndStop,
     Cancel,
 }
@@ -149,54 +144,25 @@ impl DualModeTrigger {
         self.state
     }
 
-    pub fn on_hotkey_press(&mut self, now_ms: u64) -> TriggerAction {
+    pub fn on_hotkey_press(&mut self) -> TriggerAction {
         match self.state {
             TriggerState::Idle => {
-                self.state = TriggerState::Holding { started_ms: now_ms };
+                self.state = TriggerState::HandsFreeLocked;
                 TriggerAction::StartListening
             }
-            TriggerState::Holding { .. } | TriggerState::HandsFreeLocked => {
+            TriggerState::HandsFreeLocked => {
                 self.state = TriggerState::Idle;
                 TriggerAction::CommitAndStop
             }
         }
     }
 
-    pub fn on_hotkey_release(&mut self, now_ms: u64) -> TriggerAction {
-        if let TriggerState::Holding { started_ms } = self.state {
-            let held = now_ms.saturating_sub(started_ms);
-            if held >= HOLD_TO_TALK_THRESHOLD_MS {
-                self.state = TriggerState::Idle;
-                return TriggerAction::CommitAndStop;
-            }
-            self.state = TriggerState::HandsFreeLocked;
-            return TriggerAction::EnterHandsFree;
-        }
-        TriggerAction::None
-    }
-
     pub fn on_cancel(&mut self) -> TriggerAction {
         if self.state != TriggerState::Idle {
             self.state = TriggerState::Idle;
-            return TriggerAction::Cancel;
-        }
-        TriggerAction::None
-    }
-
-    /// Re-anchors the hold timer once microphone capture is actually running.
-    /// If the user already released the hotkey during slow Bluetooth/USB mic initialization,
-    /// transitions cleanly to `HandsFreeLocked` instead of falsely committing 0ms audio.
-    pub fn mark_capture_ready(&mut self, ready_ms: u64, key_still_down: bool) -> bool {
-        if matches!(self.state, TriggerState::Holding { .. }) {
-            if key_still_down {
-                self.state = TriggerState::Holding { started_ms: ready_ms };
-                false
-            } else {
-                self.state = TriggerState::HandsFreeLocked;
-                true
-            }
+            TriggerAction::Cancel
         } else {
-            matches!(self.state, TriggerState::HandsFreeLocked)
+            TriggerAction::None
         }
     }
 }
@@ -541,10 +507,55 @@ pub fn transcribe_wav_bytes(cfg: &SttConfig, wav_bytes: &[u8]) -> WinglideResult
     }
 }
 
+#[cfg(windows)]
+type CaptureInitResult = Result<(u32, Option<String>), String>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureDeviceInfo {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+}
+
+#[cfg(any(windows, test))]
+fn sort_capture_devices(devices: &mut [CaptureDeviceInfo]) {
+    devices.sort_by(|a, b| {
+        b.is_default.cmp(&a.is_default)
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn valid_capture_device_id(id: &str) -> bool {
+    !id.trim().is_empty() && !id.contains('\0')
+}
+
+#[cfg(windows)]
+pub fn list_capture_devices() -> Vec<CaptureDeviceInfo> {
+    win_wasapi::list_capture_devices()
+}
+
+#[cfg(not(windows))]
+pub fn list_capture_devices() -> Vec<CaptureDeviceInfo> {
+    Vec::new()
+}
+
+#[cfg(windows)]
+pub fn capture_device_name_for(device_id: Option<&str>) -> Option<String> {
+    win_wasapi::capture_device_name_for(device_id)
+}
+
+#[cfg(not(windows))]
+pub fn capture_device_name_for(_device_id: Option<&str>) -> Option<String> {
+    None
+}
+
 /// Live shared-mode WASAPI microphone session.
 ///
 /// Opens the microphone strictly on `start()` and guarantees `IAudioClient::Stop()` in `Drop`.
 pub struct MicCaptureHandle {
+    device_name: Option<String>,
     stop: Arc<AtomicBool>,
     live_rms_bits: Arc<AtomicU32>,
     live_peak_bits: Arc<AtomicU32>,
@@ -556,6 +567,10 @@ pub struct MicCaptureHandle {
 
 impl MicCaptureHandle {
     pub fn start() -> WinglideResult<Self> {
+        Self::start_for_device(None)
+    }
+
+    pub fn start_for_device(device_id: Option<&str>) -> WinglideResult<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let live_rms_bits = Arc::new(AtomicU32::new(0));
         let live_peak_bits = Arc::new(AtomicU32::new(0));
@@ -563,23 +578,26 @@ impl MicCaptureHandle {
         let sample_rate = Arc::new(AtomicU32::new(48_000));
 
         #[cfg(windows)]
-        let worker = {
-            let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<Result<u32, String>>(1);
+        let (worker, device_name) = {
+            let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<CaptureInitResult>(1);
             let stop_t = Arc::clone(&stop);
             let rms_t = Arc::clone(&live_rms_bits);
             let peak_t = Arc::clone(&live_peak_bits);
             let buf_t = Arc::clone(&samples);
             let sr_t = Arc::clone(&sample_rate);
+            let preferred_device_id = device_id.filter(|id| valid_capture_device_id(id)).map(str::to_owned);
             let h = std::thread::Builder::new()
                 .name("winglide-wasapi-mic".into())
                 .spawn(move || {
-                    win_wasapi::run_capture_loop(stop_t, rms_t, peak_t, buf_t, sr_t, init_tx);
+                    win_wasapi::run_capture_loop(
+                        stop_t, rms_t, peak_t, buf_t, sr_t, init_tx, preferred_device_id,
+                    );
                 })
                 .map_err(|e| WinglideError::PlatformError(format!("spawn WASAPI thread: {e}")))?;
             match init_rx.recv_timeout(Duration::from_secs(3)) {
-                Ok(Ok(sr)) => {
+                Ok(Ok((sr, device_name))) => {
                     sample_rate.store(sr, Ordering::Release);
-                    Some(h)
+                    (Some(h), device_name)
                 }
                 Ok(Err(msg)) => {
                     stop.store(true, Ordering::Release);
@@ -604,7 +622,7 @@ impl MicCaptureHandle {
         };
         #[cfg(not(windows))]
         {
-            let _ = (stop, live_rms_bits, live_peak_bits, samples, sample_rate);
+            let _ = (device_id, stop, live_rms_bits, live_peak_bits, samples, sample_rate);
             return Err(WinglideError::PlatformError(
                 "WASAPI microphone capture is only supported on Windows".into(),
             ));
@@ -612,6 +630,7 @@ impl MicCaptureHandle {
 
         #[cfg(windows)]
         Ok(Self {
+            device_name,
             stop,
             live_rms_bits,
             live_peak_bits,
@@ -620,6 +639,10 @@ impl MicCaptureHandle {
             worker,
             started_at: Instant::now(),
         })
+    }
+
+    pub fn device_name(&self) -> Option<&str> {
+        self.device_name.as_deref()
     }
 
     pub fn live_rms(&self) -> f32 {
@@ -662,15 +685,18 @@ impl Drop for MicCaptureHandle {
 #[cfg(windows)]
 mod win_wasapi {
     use super::*;
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+    use windows::core::{Interface, BSTR, GUID, PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, RPC_E_CHANGED_MODE, WAIT_OBJECT_0};
+    use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
     use windows::Win32::Media::Audio::{
-        eCapture, eConsole, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
+        eCapture, eConsole, IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator,
+        IMMEndpoint, DEVICE_STATE_ACTIVE,
         MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
         AUDCLNT_STREAMFLAGS_EVENTCALLBACK, WAVEFORMATEX,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
-        COINIT_MULTITHREADED,
+        COINIT_MULTITHREADED, STGM_READ,
     };
     use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
@@ -682,6 +708,128 @@ mod win_wasapi {
         0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b,
         0x71,
     ];
+
+    const PKEY_DEVICE_FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {
+        fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
+        pid: 14,
+    };
+
+    fn capture_device_name(device: &IMMDevice) -> Option<String> {
+        unsafe {
+            let store = device.OpenPropertyStore(STGM_READ).ok()?;
+            let value = store.GetValue(&PKEY_DEVICE_FRIENDLY_NAME).ok()?;
+            let raw = BSTR::try_from(&value).ok()?;
+            let name = String::from_utf16(raw.as_wide()).ok()?;
+            let name = name.trim();
+            (!name.is_empty()).then(|| name.to_owned())
+        }
+    }
+
+    fn init_query_com() -> windows::core::Result<Option<ComMtaGuard>> {
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if hr == RPC_E_CHANGED_MODE {
+            return Ok(None);
+        }
+        hr.ok()?;
+        Ok(Some(ComMtaGuard))
+    }
+
+    struct EndpointIdGuard(PWSTR);
+
+    impl Drop for EndpointIdGuard {
+        fn drop(&mut self) {
+            unsafe { CoTaskMemFree(Some(self.0.as_ptr().cast())) };
+        }
+    }
+
+    fn endpoint_id(device: &IMMDevice) -> Option<String> {
+        unsafe {
+            let owned = EndpointIdGuard(device.GetId().ok()?);
+            if owned.0.is_null() {
+                return None;
+            }
+            let id = owned.0.to_string().ok()?;
+            valid_capture_device_id(&id).then_some(id)
+        }
+    }
+
+    pub(super) fn list_capture_devices() -> Vec<CaptureDeviceInfo> {
+        match enumerate_capture_devices() {
+            Ok(devices) => devices,
+            Err(e) => {
+                eprintln!("WASAPI capture enumeration failed: {e}");
+                Vec::new()
+            }
+        }
+    }
+
+    fn enumerate_capture_devices() -> windows::core::Result<Vec<CaptureDeviceInfo>> {
+        let _com = init_query_com()?;
+        unsafe {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let default_id = enumerator.GetDefaultAudioEndpoint(eCapture, eConsole)
+                .ok().and_then(|device| endpoint_id(&device));
+            let collection = enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)?;
+            let count = collection.GetCount()?;
+            let mut devices = Vec::with_capacity(count as usize);
+            for index in 0..count {
+                let device = match collection.Item(index) {
+                    Ok(device) => device,
+                    Err(e) => {
+                        eprintln!("WASAPI capture endpoint {index}: {e}");
+                        continue;
+                    }
+                };
+                let Some(id) = endpoint_id(&device) else { continue };
+                let Some(name) = capture_device_name(&device) else { continue };
+                devices.push(CaptureDeviceInfo {
+                    is_default: default_id.as_deref() == Some(id.as_str()),
+                    id,
+                    name,
+                });
+            }
+            sort_capture_devices(&mut devices);
+            Ok(devices)
+        }
+    }
+
+    fn preferred_capture_device(
+        enumerator: &IMMDeviceEnumerator, device_id: Option<&str>,
+    ) -> Option<IMMDevice> {
+        let id = device_id.filter(|id| valid_capture_device_id(id))?;
+        let wide: Vec<u16> = id.encode_utf16().chain(Some(0)).collect();
+        unsafe {
+            let device = enumerator.GetDevice(PCWSTR(wide.as_ptr())).ok()?;
+            if device.GetState().ok()? != DEVICE_STATE_ACTIVE {
+                return None;
+            }
+            let endpoint: IMMEndpoint = device.cast().ok()?;
+            if endpoint.GetDataFlow().ok()? != eCapture {
+                return None;
+            }
+            Some(device)
+        }
+    }
+
+    fn resolve_capture_device(
+        enumerator: &IMMDeviceEnumerator, device_id: Option<&str>,
+    ) -> windows::core::Result<IMMDevice> {
+        if let Some(device) = preferred_capture_device(enumerator, device_id) {
+            return Ok(device);
+        }
+        unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) }
+    }
+
+    pub(super) fn capture_device_name_for(device_id: Option<&str>) -> Option<String> {
+        let _com = init_query_com().ok()?;
+        unsafe {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            let device = resolve_capture_device(&enumerator, device_id).ok()?;
+            capture_device_name(&device)
+        }
+    }
 
     struct ComMtaGuard;
     impl Drop for ComMtaGuard {
@@ -716,7 +864,8 @@ mod win_wasapi {
         live_peak: Arc<AtomicU32>,
         samples: Arc<Mutex<Vec<f32>>>,
         sample_rate_out: Arc<AtomicU32>,
-        init_tx: std::sync::mpsc::SyncSender<Result<u32, String>>,
+        init_tx: std::sync::mpsc::SyncSender<CaptureInitResult>,
+        preferred_device_id: Option<String>,
     ) {
         unsafe {
             if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
@@ -733,13 +882,14 @@ mod win_wasapi {
                         return;
                     }
                 };
-            let device = match enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) {
+            let device = match resolve_capture_device(&enumerator, preferred_device_id.as_deref()) {
                 Ok(d) => d,
                 Err(e) => {
-                    let _ = init_tx.send(Err(format!("No default microphone found: {e}")));
+                    let _ = init_tx.send(Err(format!("No available capture microphone: {e}")));
                     return;
                 }
             };
+            let device_name = capture_device_name(&device);
             let client: IAudioClient = match device.Activate(CLSCTX_ALL, None) {
                 Ok(c) => c,
                 Err(e) => {
@@ -827,7 +977,7 @@ mod win_wasapi {
             }
             let _stop_guard = AudioStopGuard { client };
             sample_rate_out.store(sr, Ordering::Release);
-            let _ = init_tx.send(Ok(sr));
+            let _ = init_tx.send(Ok((sr, device_name)));
 
             let max_samples = (sr as usize) * MAX_UTTERANCE_SECS;
             while !stop.load(Ordering::Acquire) {
@@ -955,6 +1105,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn capture_device_order_is_default_first_then_name_then_id() {
+        let mut devices = [("b", "USB", false), ("z", "Z Studio", true),
+            ("a", "USB", false), ("c", "Analog", false)]
+            .map(|(id, name, is_default)| CaptureDeviceInfo {
+                id: id.into(), name: name.into(), is_default,
+            });
+        sort_capture_devices(&mut devices);
+        assert_eq!(devices.each_ref().map(|d| d.id.as_str()), ["z", "c", "a", "b"]);
+    }
+
+    #[test]
+    fn capture_device_ids_reject_empty_and_embedded_nul() {
+        assert!(!valid_capture_device_id(""));
+        assert!(!valid_capture_device_id("   "));
+        assert!(!valid_capture_device_id("capture\0other"));
+        assert!(valid_capture_device_id("{capture-endpoint}"));
+        assert!(valid_capture_device_id("设备-🎙"));
+    }
+
+    #[test]
+    fn capture_device_sort_handles_no_default_or_no_devices() {
+        let mut empty = Vec::new();
+        sort_capture_devices(&mut empty);
+        assert!(empty.is_empty());
+        let mut devices = [
+            CaptureDeviceInfo { id: "2".into(), name: "Studio".into(), is_default: false },
+            CaptureDeviceInfo { id: "1".into(), name: "Desk".into(), is_default: false },
+        ];
+        sort_capture_devices(&mut devices);
+        assert_eq!(devices[0].id, "1");
+        assert_eq!(devices[1].id, "2");
+    }
+
+    #[test]
     fn loudness_tracker_is_gain_invariant_for_0db_studio_mics() {
         let mut quiet_mic = LoudnessTracker::new();
         let mut hot_mic = LoudnessTracker::new();
@@ -1017,19 +1201,23 @@ mod tests {
     }
 
     #[test]
-    fn dual_mode_trigger_splits_hold_and_tap_cleanly() {
+    fn dual_mode_trigger_toggles_on_press_only() {
         let mut trig = DualModeTrigger::new();
-        assert_eq!(trig.on_hotkey_press(1000), TriggerAction::StartListening);
-        // Short tap (<300ms) -> hands-free lock
-        assert_eq!(trig.on_hotkey_release(1150), TriggerAction::EnterHandsFree);
+
+        assert_eq!(trig.state(), TriggerState::Idle);
+        assert_eq!(trig.on_cancel(), TriggerAction::None);
+
+        assert_eq!(trig.on_hotkey_press(), TriggerAction::StartListening);
         assert_eq!(trig.state(), TriggerState::HandsFreeLocked);
-        // Second press commits
-        assert_eq!(trig.on_hotkey_press(3000), TriggerAction::CommitAndStop);
+
+        assert_eq!(trig.on_hotkey_press(), TriggerAction::CommitAndStop);
         assert_eq!(trig.state(), TriggerState::Idle);
 
-        // Long hold (>=300ms) -> push-to-talk commits on release
-        assert_eq!(trig.on_hotkey_press(5000), TriggerAction::StartListening);
-        assert_eq!(trig.on_hotkey_release(5450), TriggerAction::CommitAndStop);
+        assert_eq!(trig.on_hotkey_press(), TriggerAction::StartListening);
+        assert_eq!(trig.state(), TriggerState::HandsFreeLocked);
+
+        assert_eq!(trig.on_cancel(), TriggerAction::Cancel);
         assert_eq!(trig.state(), TriggerState::Idle);
+        assert_eq!(trig.on_cancel(), TriggerAction::None);
     }
 }

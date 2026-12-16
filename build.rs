@@ -1,12 +1,14 @@
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-changed=assets/winglide.ico");
     println!("cargo:rerun-if-env-changed=GITHUB_ACTIONS");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
     let mut res = winresource::WindowsResource::new();
+    res.set_icon("assets/winglide.ico");
     let version = env!("CARGO_PKG_VERSION");
     res.set("ProductName", "WinGlide")
         .set("FileDescription", "WinGlide Windows Desktop MCP Server & Visual Copilot")

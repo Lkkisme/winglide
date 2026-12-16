@@ -166,8 +166,8 @@ jobs:
 
             [Security and privacy policy](https://github.com/Lkkisme/winglide/blob/${{ github.ref_name }}/SECURITY.md)
 
-            Windows binaries are unsigned. Free Authenticode signing through SignPath Foundation
-            is pending enrollment. Verify GitHub Sigstore Build Provenance with:
+            Windows binaries are currently unsigned.
+            Verify GitHub Sigstore Build Provenance with:
 
             ```powershell
             gh attestation verify winglide-win32-x64.exe --repo Lkkisme/winglide

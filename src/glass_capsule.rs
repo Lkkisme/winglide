@@ -1,5 +1,5 @@
 //! Luminous White Liquid Frosted Glass Orb & Morphing Capsule (`Windows.UI.Composition` +
-//! Direct2D + DirectWrite + Spring Physics + Zero-Hook Push-to-Talk).
+//! Direct2D + DirectWrite + Spring Physics + Zero-Hook Recording Toggle).
 //!
 //! Aesthetic & engineering invariants:
 //! - Default = Luminous Pearl White Liquid Frosted Glass (auto-adapting to Windows Light/Dark
@@ -46,6 +46,125 @@ impl GlassThemePreference {
             ))),
         }
     }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct OrbPrefs {
+    mic_device_id: Option<String>,
+    theme: Option<String>,
+}
+
+#[cfg(any(windows, test))]
+impl OrbPrefs {
+    fn normalized(mut self) -> Self {
+        self.mic_device_id = self.mic_device_id.filter(|id| crate::voice_input::valid_capture_device_id(id));
+        self
+    }
+}
+
+#[cfg(any(windows, test))]
+fn initial_theme_preference(cli: GlassThemePreference, prefs: &OrbPrefs) -> GlassThemePreference {
+    if cli != GlassThemePreference::Auto {
+        return cli;
+    }
+    prefs.theme.as_deref()
+        .and_then(|raw| GlassThemePreference::from_arg(raw).ok())
+        .unwrap_or(GlassThemePreference::Auto)
+}
+
+#[cfg(windows)]
+fn orb_prefs_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    if base.is_empty() {
+        return None;
+    }
+    Some(std::path::PathBuf::from(base).join("WinGlide").join("orb_prefs.json"))
+}
+
+#[cfg(windows)]
+fn load_orb_prefs() -> OrbPrefs {
+    let Some(path) = orb_prefs_path() else { return OrbPrefs::default() };
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return OrbPrefs::default(),
+        Err(e) => {
+            eprintln!("Unable to read orb preferences: {e}");
+            return OrbPrefs::default();
+        }
+    };
+    match serde_json::from_slice::<OrbPrefs>(&bytes) {
+        Ok(prefs) => prefs.normalized(),
+        Err(e) => {
+            eprintln!("Invalid orb preferences: {e}");
+            OrbPrefs::default()
+        }
+    }
+}
+
+#[cfg(windows)]
+fn save_orb_prefs(prefs: &OrbPrefs) {
+    let Some(path) = orb_prefs_path() else {
+        eprintln!("Cannot save orb preferences: LOCALAPPDATA is unavailable");
+        return;
+    };
+    let Some(parent) = path.parent() else {
+        eprintln!("Cannot resolve orb preferences directory");
+        return;
+    };
+    let bytes = match serde_json::to_vec_pretty(prefs) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            eprintln!("Cannot serialize orb preferences: {e}");
+            return;
+        }
+    };
+    let temp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let result = (|| -> std::io::Result<()> {
+        std::fs::create_dir_all(parent)?;
+        std::fs::write(&temp, bytes)?;
+        std::fs::rename(&temp, &path)
+    })();
+    if let Err(e) = result {
+        eprintln!("Cannot save orb preferences: {e}");
+        if let Err(cleanup) = std::fs::remove_file(&temp) {
+            if cleanup.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("Cannot clean up orb preference temporary file: {cleanup}");
+            }
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn truncate_menu_label(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let mut shortened: String = text.chars().take(max_chars - 1).collect();
+    shortened.push('…');
+    shortened
+}
+
+#[cfg(any(windows, test))]
+fn escape_menu_label(text: &str) -> String {
+    text.replace('&', "&&")
+}
+
+#[cfg(any(windows, test))]
+fn device_menu_label(name: &str) -> String {
+    let clean = name.replace(['\0', '\t', '\r', '\n'], " ");
+    escape_menu_label(&truncate_menu_label(clean.trim(), 36))
 }
 
 /// RGBA color tuple `(r, g, b, a)` in `0..=255`.
@@ -182,21 +301,19 @@ pub fn system_transparency_enabled() -> bool {
 /// Four-state morphing visual state machine for the floating top-center capsule.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CapsuleVisualState {
-    /// Ultra-minimal translucent top-center breathing dot (`50 × 22`, click-through, 0.000% CPU).
+    /// Animation endpoint (`44 × 20`), hidden once settled.
     IdleDot,
-    /// Listening pill (`344 × 52`) with 60 fps audio-reactive liquid orb & 5 smooth micro-bars.
+    /// Listening pill (`258 × 42`) with audio-reactive pearl and waveform.
     Listening {
         loudness: f32,
-        hands_free: bool,
-        status: String,
         dead_mic_warn: bool,
     },
-    /// Compact unobtrusive execution pill (`196 × 40`, e.g. `Gliding · Esc×2`).
+    /// Processing pill (`188 × 38`, Esc cancels).
     Gliding {
         label: String,
         pulse: f32,
     },
-    /// Brief subtle confirmation pill (`232 × 40`, e.g. `Human priority` or `Sent`).
+    /// Brief subtle confirmation pill (`268 × 38`, e.g. `Human priority` or `Sent`).
     Notice { label: String },
 }
 
@@ -204,10 +321,10 @@ impl CapsuleVisualState {
     /// Target `(width_dip, height_dip, radius_dip)` for each state.
     pub fn target_geometry(&self) -> (f32, f32, f32) {
         match self {
-            Self::IdleDot => (50.0, 22.0, 11.0),
-            Self::Listening { .. } => (344.0, 52.0, 26.0),
-            Self::Gliding { .. } => (196.0, 40.0, 20.0),
-            Self::Notice { .. } => (232.0, 40.0, 20.0),
+            Self::IdleDot => (44.0, 20.0, 10.0),
+            Self::Listening { .. } => (258.0, 42.0, 21.0),
+            Self::Gliding { .. } => (188.0, 38.0, 19.0),
+            Self::Notice { .. } => (268.0, 38.0, 19.0),
         }
     }
 }
@@ -263,7 +380,8 @@ impl Spring1D {
 /// `r(theta, t) = R0 * (1 + 0.22 * L + 0.035 * sin(1.8 * t)) + R0 * L * (0.08 * sin(2*theta + 3.1*t) + 0.05 * cos(3*theta - 4.3*t))`
 pub fn liquid_orb_contour(cx: f32, cy: f32, base_r: f32, loudness: f32, t: f32, samples: usize) -> Vec<(f32, f32)> {
     let n = samples.max(12);
-    let l = loudness.clamp(0.0, 1.0);
+    let l = if loudness.is_finite() { loudness.clamp(0.0, 1.0) } else { 0.0 };
+    let t = if t.is_finite() { t } else { 0.0 };
     let breath = 0.035 * (1.8 * t).sin();
     let mut pts = Vec::with_capacity(n);
     for i in 0..n {
@@ -277,14 +395,15 @@ pub fn liquid_orb_contour(cx: f32, cy: f32, base_r: f32, loudness: f32, t: f32, 
 
 /// Computes 5 normalized bar heights `[0.18..1.0]` for the delicate equalizer micro-bars.
 pub fn waveform_bar_heights(loudness: f32, t: f32) -> [f32; 5] {
-    let l = loudness.clamp(0.0, 1.0);
+    let l = if loudness.is_finite() { loudness.clamp(0.0, 1.0) } else { 0.0 };
+    let t = if t.is_finite() { t } else { 0.0 };
     let weights = [0.58f32, 0.86, 1.0, 0.82, 0.54];
     let phases = [0.0f32, 1.15, 2.3, 3.45, 4.6];
     let mut out = [0.2f32; 5];
     for i in 0..5 {
         let osc = 0.5 + 0.5 * (t * (6.2 + i as f32 * 0.85) + phases[i]).sin();
-        let active = (0.20 + 0.80 * l * (0.45 + 0.55 * osc)) * weights[i];
-        out[i] = active.clamp(0.18, 1.0);
+        let active = 0.20 + 0.80 * l * weights[i] * (0.45 + 0.55 * osc);
+        out[i] = if active.is_finite() { active.clamp(0.18, 1.0) } else { 0.20 };
     }
     out
 }
@@ -297,8 +416,8 @@ struct PearlLobe {
     color: Rgba8,
 }
 
-fn pearl_lobes(pal: GlassPalette, t: f32) -> [PearlLobe; 4] {
-    let phase = t * 0.24;
+fn pearl_lobes(pal: GlassPalette, t: f32, active: bool) -> [PearlLobe; 4] {
+    let phase = t * if active { 1.15 } else { 0.24 };
     let colors = if pal.is_light {
         [
             Rgba8(137, 217, 235, 104),
@@ -350,26 +469,31 @@ fn transparent(c: Rgba8) -> Rgba8 {
     Rgba8(c.0, c.1, c.2, 0)
 }
 
-fn pearl_rim_stops(pal: GlassPalette) -> [(f32, Rgba8); 6] {
+fn pearl_rim_stops(pal: GlassPalette, t: f32) -> [(f32, Rgba8); 6] {
     let alpha = if pal.is_light { 72 } else { 52 };
     let sky = Rgba8(144, 213, 231, alpha);
     let champagne = Rgba8(242, 213, 174, alpha);
+    let shift = 0.085 * (t * 0.95).sin();
     [
         (0.0, transparent(sky)),
-        (0.16, sky),
-        (0.39, Rgba8(179, 182, 238, alpha)),
-        (0.64, Rgba8(235, 177, 207, alpha)),
-        (0.85, champagne),
+        (0.16 + shift, sky),
+        (0.39 + shift, Rgba8(179, 182, 238, alpha)),
+        (0.64 + shift, Rgba8(235, 177, 207, alpha)),
+        (0.85 + shift, champagne),
         (1.0, transparent(champagne)),
     ]
 }
 
 fn pearl_layout(width: f32, height: f32) -> (f32, f32, f32) {
-    let progress = ((width - 50.0) / (196.0 - 50.0)).clamp(0.0, 1.0);
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return (0.0, 0.0, 0.0);
+    }
+    let progress = ((width - 44.0) / (188.0 - 44.0)).clamp(0.0, 1.0);
     let blend = progress * progress * (3.0 - 2.0 * progress);
     let center = width * 0.5;
     let left = height * 0.52;
-    let radius = 5.5 + (height * 0.28 - 5.5) * blend;
+    let expanded_radius = height * (12.2 / 42.0);
+    let radius = 5.5 + (expanded_radius - 5.5) * blend;
     (center + (left - center) * blend, height * 0.5, radius)
 }
 
@@ -554,7 +678,7 @@ fn draw_preview_glass(pm: &mut Pixmap, bounds: [u32; 4], r: f32, pal: GlassPalet
     stroke(&mut layer, &rim, &linear((0.0, 0.0), (0.0, fh * 0.75),
         &[(0.0, pal.rim_specular), (1.0, transparent(pal.rim_specular))])?, 1.5);
     if fw > r * 2.0 {
-        let film = linear((r, 1.0), (fw - r, 1.0), &pearl_rim_stops(pal))?;
+        let film = linear((r, 1.0), (fw - r, 1.0), &pearl_rim_stops(pal, 0.0))?;
         let line = rounded_rect_path(r, 1.0, fw - r * 2.0, 1.2, 0.6).ok_or_else(invalid_shape)?;
         fill(&mut layer, &line, &film);
     }
@@ -582,7 +706,7 @@ fn draw_preview_pearl(pm: &mut Pixmap, (x, y): (f32, f32), r: f32, pal: GlassPal
         r * 1.16, stops(&[(0.0, pal.orb_core), (0.56, pal.orb_mid), (1.0, pal.orb_outer)]),
         SpreadMode::Pad, Transform::identity()).ok_or_else(invalid_shape)?;
     fill(pm, &orb, &Paint { shader, ..Default::default() });
-    for l in pearl_lobes(pal, time) {
+    for l in pearl_lobes(pal, time, true) {
         glow(pm, &orb, x + l.x * r, y + l.y * r, r * l.radius, l.color)?;
     }
     glow(pm, &orb, x - 0.08 * r, y - 0.12 * r, r * 0.62, Rgba8(255, 254, 250, 136))?;
@@ -740,9 +864,9 @@ pub fn render_capsule_preview_sheet_png(out_path: &Path) -> WinglideResult<()> {
                 let height = height.max(4.0);
                 panel(pm, [x + dx + radius + 18.0 + i as f32 * 7.5, y + dy - height * 0.5, 3.6, height], 1.8, colors[i])?;
             }
-            label(pm, "Listening…", [x as i32 + 119, y as i32, 178, h as i32], 20.0, SemiBold, pal.text_primary, true)?;
+            label(pm, "Listening", [x as i32 + 119, y as i32, 178, h as i32], 20.0, SemiBold, pal.text_primary, true)?;
             panel(pm, [x + w - 72.0, y + dy - 14.0, 52.0, 28.0], 14.0, pal.badge_bg)?;
-            label(pm, "Esc", [(x + w) as i32 - 72, y as i32, 52, h as i32], 14.0, Medium, pal.badge_text, true)?;
+            label(pm, "Alt+Q", [(x + w) as i32 - 72, y as i32, 52, h as i32], 14.0, Medium, pal.badge_text, true)?;
         } else {
             label(pm, "Gliding", [x as i32 + 40, y as i32, w as i32 - 80, h as i32], 17.0, Medium, pal.text_primary, true)?;
             panel(pm, [x + w - 36.0, y + dy - 11.0, 22.0, 22.0], 11.0, pal.badge_bg)?;
@@ -1012,9 +1136,14 @@ mod preview_type {
 mod win_capsule {
     use super::*;
     use crate::capture_uia::ThreadPmv2DpiGuard;
-    use std::sync::mpsc;
+    use crate::voice_input::{capture_device_name_for, list_capture_devices, SttProvider};
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+    use std::sync::{mpsc, OnceLock};
+    use windows::Graphics::SizeInt32;
     use std::time::{Duration, Instant};
-    use windows::core::{Interface, HSTRING, PCWSTR};
+    use windows::core::{w, Interface, HSTRING, PCWSTR};
     use windows::Foundation::Numerics::{Matrix3x2, Vector2, Vector3};
     use windows::Foundation::Size;
     use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
@@ -1039,6 +1168,7 @@ mod win_capsule {
         D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
         D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_EXTEND_MODE_CLAMP,
         D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+        D2D1_PRIMITIVE_BLEND_COPY, D2D1_PRIMITIVE_BLEND_SOURCE_OVER,
         D2D1_LINE_JOIN_ROUND, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
         D2D1_STROKE_STYLE_PROPERTIES1,
     };
@@ -1050,6 +1180,7 @@ mod win_capsule {
         D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
     };
     use windows::Win32::Graphics::DirectWrite::{
+        IDWriteTextLayout, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE,
         DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
         DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_MEDIUM,
         DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -1074,13 +1205,25 @@ mod win_capsule {
     };
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS,
+        RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS,
+    };
+    use windows::Win32::UI::Shell::{
+        ShellExecuteW, Shell_NotifyIconW, NOTIFYICONDATAW, NIF_ICON, NIF_MESSAGE, NIF_TIP,
+        NIM_ADD, NIM_DELETE, NIM_MODIFY,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CopyIcon, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
+        GetSystemMetrics, LoadIconW, LoadImageW, RegisterWindowMessageW, SetForegroundWindow,
+        TrackPopupMenu, HICON, HMENU, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR,
+        SetMenuDefaultItem, MENU_ITEM_FLAGS, MF_CHECKED, MF_POPUP, SW_SHOWNORMAL,
+        TPM_LEFTALIGN, TPM_BOTTOMALIGN,
+        MF_GRAYED, MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON, SW_HIDE,
+        TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_LBUTTONUP,
+        WM_NULL, WM_RBUTTONUP,
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
-        GetMessageW, KillTimer, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW,
+        GetMessageW, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW,
         SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow, TranslateMessage,
-        HWND_TOPMOST, LWA_ALPHA, MA_NOACTIVATE, MSG, PM_REMOVE, SWP_NOACTIVATE, SW_SHOWNOACTIVATE,
+        HWND_TOPMOST, LWA_ALPHA, MA_NOACTIVATE, MSG, SWP_NOACTIVATE, SW_SHOWNOACTIVATE,
         WM_APP, WM_CLOSE, WM_DESTROY, WM_DWMCOMPOSITIONCHANGED, WM_HOTKEY, WM_MOUSEACTIVATE,
         WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
         WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -1089,7 +1232,25 @@ mod win_capsule {
     const HOTKEY_MAIN_ID: i32 = 41;
     const HOTKEY_ESC_ID: i32 = 42;
     const TIMER_ANIM_ID: usize = 7;
+    const SHADOW_PAD_DIP: f32 = 16.0;
     const WM_APP_THEME_REFRESH: u32 = WM_APP + 1;
+    const WM_APP_TRAY_ICON: u32 = WM_APP + 2;
+    const WM_APP_TRAY_TOGGLE: u32 = WM_APP + 3;
+    const WM_APP_TRAY_MENU: u32 = WM_APP + 4;
+    const WM_APP_TASKBAR_CREATED: u32 = WM_APP + 5;
+    const TRAY_ICON_ID: u32 = 1;
+    const MENU_TOGGLE: usize = 1;
+    const MENU_QUIT: usize = 4;
+    const MENU_MIC_DEFAULT: usize = 10;
+    const MENU_SOUND_SETTINGS: usize = 11;
+    const MENU_THEME_AUTO: usize = 20;
+    const MENU_THEME_LIGHT: usize = 21;
+    const MENU_THEME_DARK: usize = 22;
+    const MENU_STT_HINT: usize = 30;
+    const MENU_RUN_DEMO: usize = 31;
+    const MENU_MIC_BASE: usize = 100;
+    const MAX_MENU_MICS: usize = 24;
+    static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
     const WDA_NONE: u32 = 0x0000_0000;
     const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
 
@@ -1125,6 +1286,7 @@ mod win_capsule {
     struct CompDevice {
         graphics: CompositionGraphicsDevice,
         compositor: Compositor,
+        dwrite: IDWriteFactory,
         text_badge_fmt: IDWriteTextFormat,
         text_primary_fmt: IDWriteTextFormat,
         _d2d: ID2D1Device,
@@ -1237,6 +1399,7 @@ mod win_capsule {
             Ok(Self {
                 graphics,
                 compositor,
+                dwrite,
                 text_badge_fmt,
                 text_primary_fmt,
                 _d2d: d2d,
@@ -1247,7 +1410,20 @@ mod win_capsule {
         }
     }
 
+    unsafe fn measure_text(
+        dev: &CompDevice, text: &str, format: &IDWriteTextFormat, width: f32, height: f32,
+    ) -> windows::core::Result<(IDWriteTextLayout, f32)> {
+        let utf16: Vec<_> = text.encode_utf16().collect();
+        let layout = dev.dwrite.CreateTextLayout(&utf16, format, width, height)?;
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        layout.GetMetrics(&mut metrics)?;
+        Ok((layout, metrics.width))
+    }
+
     struct GlassVisualTree {
+        hotkey_label: String,
+        hotkey_width: f32,
+        label_layout: Option<(String, f32, IDWriteTextLayout)>,
         _target: DesktopWindowTarget,
         island: ContainerVisual,
         geo: CompositionRoundedRectangleGeometry,
@@ -1261,7 +1437,9 @@ mod win_capsule {
     impl GlassVisualTree {
         unsafe fn new(
             dev: &CompDevice, hwnd: HWND, pal: GlassPalette,
-            surf_w: u32, surf_h: u32, center_x_in_window: f32,
+            (surf_w, surf_h): (u32, u32),
+            center_x_in_window: f32,
+            pretty: &str,
             host_backdrop_supported: bool,
         ) -> WinglideResult<Self> {
             let c = &dev.compositor;
@@ -1287,12 +1465,11 @@ mod win_capsule {
             let clip = c
                 .CreateGeometricClipWithGeometry(&geo)
                 .map_err(|e| WinglideError::PlatformError(e.to_string()))?;
-            let _ = island.SetClip(&clip);
             let _ = root.Children().and_then(|k| k.InsertAtTop(&island));
 
-            let full = Vector2 { X: 1.0, Y: 1.0 };
             let backdrop = c.CreateSpriteVisual().map_err(|e| WinglideError::PlatformError(e.to_string()))?;
-            let _ = backdrop.SetRelativeSizeAdjustment(full);
+            backdrop.SetClip(&clip)
+                .map_err(|e| WinglideError::PlatformError(format!("Clip capsule backdrop: {e}")))?;
             let content = c.CreateSpriteVisual().map_err(|e| WinglideError::PlatformError(e.to_string()))?;
             let _ = content.SetSize(Vector2 {
                 X: surf_w as f32,
@@ -1323,7 +1500,13 @@ mod win_capsule {
             let _ = sbrush.SetVerticalAlignmentRatio(0.0);
             let _ = content.SetBrush(&sbrush);
 
+            let (_, width) = measure_text(dev, pretty, &dev.text_badge_fmt, 258.0, 22.0)
+                .map_err(|e| WinglideError::PlatformError(format!("Measure hotkey: {e}")))?;
+            let hotkey_width = if width.is_finite() { (width + 10.0).max(46.0) } else { 46.0 };
             let mut tree = Self {
+                hotkey_label: pretty.to_owned(),
+                hotkey_width,
+                label_layout: None,
                 _target: target,
                 island,
                 geo,
@@ -1355,24 +1538,30 @@ mod win_capsule {
             Ok(())
         }
 
-        unsafe fn update_geometry(&self, cw: f32, ch: f32, radius: f32) -> windows::core::Result<()> {
-            if ![cw, ch, radius].into_iter().all(|v| v.is_finite() && v > 0.0) {
+        unsafe fn update_geometry(
+            &self, cw: f32, ch: f32, radius: f32, dpi_scale: f32,
+        ) -> windows::core::Result<()> {
+            if ![cw, ch, radius, dpi_scale].into_iter().all(|v| v.is_finite() && v > 0.0) {
                 return Err(windows::Win32::Foundation::E_INVALIDARG.into());
             }
-            let size = Vector2 { X: cw, Y: ch };
-            self.island.SetSize(size)?;
-            self.geo.SetSize(size)?;
-            self.geo.SetCornerRadius(Vector2 { X: radius, Y: radius })?;
-            self.content.SetSize(size)
+            let pad = SHADOW_PAD_DIP * dpi_scale;
+            let body = Vector2 { X: cw * dpi_scale, Y: ch * dpi_scale };
+            let padded = Vector2 { X: body.X + 2.0 * pad, Y: body.Y + 2.0 * pad };
+            self.island.SetSize(padded)?;
+            self.content.SetSize(padded)?;
+            self.backdrop.SetOffset(Vector3 { X: pad, Y: pad, Z: 0.0 })?;
+            self.backdrop.SetSize(body)?;
+            self.geo.SetSize(body)?;
+            self.geo.SetCornerRadius(Vector2 { X: radius * dpi_scale, Y: radius * dpi_scale })?;
+            Ok(())
         }
 
         unsafe fn paint(
-            &self,
+            &mut self,
             dev: &CompDevice,
             pal: GlassPalette,
             dpi_scale: f32,
-            cw_dip: f32,
-            ch_dip: f32,
+            (cw_dip, ch_dip): (f32, f32),
             state: &CapsuleVisualState,
             t: f32,
         ) -> bool {
@@ -1391,55 +1580,48 @@ mod win_capsule {
                 M12: 0.0,
                 M21: 0.0,
                 M22: dpi_scale,
-                M31: offset.x as f32,
-                M32: offset.y as f32,
+                M31: offset.x as f32 + SHADOW_PAD_DIP * dpi_scale,
+                M32: offset.y as f32 + SHADOW_PAD_DIP * dpi_scale,
             });
             ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             ctx.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
 
             // Top-lit overhead lens depth sheen + crisp 1px specular glass border
+            let hairline_dip = 1.0 / dpi_scale;
+            let half = 0.5 * hairline_dip;
             let r = ch_dip * 0.5;
             let body_rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
-                    left: 0.5,
-                    top: 0.5,
-                    right: (cw_dip - 0.5).max(1.0),
-                    bottom: (ch_dip - 0.5).max(1.0),
+                    left: half, top: half, right: cw_dip - half, bottom: ch_dip - half,
                 },
-                radiusX: r,
-                radiusY: r,
+                radiusX: r - half,
+                radiusY: r - half,
             };
 
             let listening = matches!(state, CapsuleVisualState::Listening { .. });
             let active = listening || matches!(state, CapsuleVisualState::Gliding { .. });
             let (is_dot, loudness, label, badge) = match state {
-                CapsuleVisualState::IdleDot => (true, 0.05, String::new(), None),
-                CapsuleVisualState::Listening {
-                    loudness,
-                    hands_free,
-                    status,
-                    dead_mic_warn,
-                } => {
-                    let msg = if *dead_mic_warn {
-                        "Mic muted or quiet?".to_string()
-                    } else if status.is_empty() {
-                        if *hands_free { "Listening (Tap to send)" } else { "Listening…" }.to_string()
-                    } else {
-                        status.clone()
-                    };
-                    (false, *loudness, msg, Some(if *hands_free { "Esc" } else { "Hold" }))
+                CapsuleVisualState::IdleDot => (true, 0.05, "", None),
+                CapsuleVisualState::Listening { loudness, dead_mic_warn } => {
+                    let label = if *dead_mic_warn { "Mic silent?" } else { "Listening" };
+                    (false, *loudness, label, Some(self.hotkey_label.as_str()))
                 }
                 CapsuleVisualState::Gliding { label, pulse } => {
                     let pulse = if pulse.is_finite() { pulse.clamp(0.15, 0.45) } else { 0.15 };
-                    (false, pulse, label.clone(), Some("Esc×2"))
+                    (false, pulse, label.as_str(), Some("Esc"))
                 }
                 CapsuleVisualState::Notice { label } => {
-                    (false, 0.12, label.clone(), None)
+                    (false, 0.12, label.as_str(), None)
                 }
             };
 
             let loudness = if loudness.is_finite() { loudness.clamp(0.0, 1.0) } else { 0.0 };
+            let effective_loudness = if listening {
+                loudness.max(0.20 + 0.08 * (t * 2.4).sin())
+            } else {
+                loudness
+            };
             let (ox, oy, orb_r) = pearl_layout(cw_dip, ch_dip);
             let paint_glass_and_pearl = || -> windows::core::Result<()> {
                 let rt = ctx.cast::<ID2D1RenderTarget>()?;
@@ -1453,6 +1635,62 @@ mod win_capsule {
                         endPoint: D2D_POINT_2F { x: 0.0, y: ch_dip },
                     }, None, &stops)
                 };
+
+                let shadow_layers = [
+                    (5.0f32, 10.0f32, 5u8),
+                    (4.0, 8.0, 8),
+                    (3.0, 6.0, 12),
+                    (1.5, 4.0, 18),
+                ];
+                let shadow_brush = ctx.CreateSolidColorBrush(&d2d_color(Rgba8(15, 23, 42, 5)), None)?;
+                for (spread, drop_y, alpha) in shadow_layers {
+                    shadow_brush.SetColor(&d2d_color(Rgba8(15, 23, 42, alpha)));
+                    let layer = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: -spread,
+                            top: drop_y - spread,
+                            right: cw_dip + spread,
+                            bottom: ch_dip + drop_y + spread,
+                        },
+                        radiusX: r + spread,
+                        radiusY: r + spread,
+                    };
+                    ctx.FillRoundedRectangle(&layer, &shadow_brush);
+                }
+
+                let aura_stops = [
+                    stop((0.0, Rgba8(135, 226, 244, 16))),
+                    stop((0.50, Rgba8(182, 171, 248, 14))),
+                    stop((1.0, Rgba8(248, 181, 213, 14))),
+                ];
+                let aura_collection = rt.CreateGradientStopCollection(
+                    &aura_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP,
+                )?;
+                let aura = ctx.CreateLinearGradientBrush(
+                    &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: D2D_POINT_2F { x: 0.0, y: 0.0 },
+                        endPoint: D2D_POINT_2F { x: cw_dip, y: ch_dip },
+                    },
+                    None, &aura_collection,
+                )?;
+                let aura_rr = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: -3.0, top: -2.5, right: cw_dip + 3.0, bottom: ch_dip + 3.0,
+                    },
+                    radiusX: r + 3.0,
+                    radiusY: r + 3.0,
+                };
+                ctx.FillRoundedRectangle(&aura_rr, &aura);
+
+                let clear_brush = ctx.CreateSolidColorBrush(&d2d_color(Rgba8(0, 0, 0, 0)), None)?;
+                let interior = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F { left: 0.0, top: 0.0, right: cw_dip, bottom: ch_dip },
+                    radiusX: r,
+                    radiusY: r,
+                };
+                ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+                ctx.FillRoundedRectangle(&interior, &clear_brush);
+                ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
                 if self.host_backdrop_active {
                     ctx.FillRoundedRectangle(&body_rr, &vertical(pal.glass_top, pal.glass_bottom)?);
                 }
@@ -1460,26 +1698,29 @@ mod win_capsule {
                 let white = Rgba8(255, 255, 255, (255.0 * sheen) as u8);
                 ctx.FillRoundedRectangle(&body_rr, &vertical(white, transparent(white))?);
                 let hairline = ctx.CreateSolidColorBrush(&d2d_color(pal.rim_hairline), None)?;
-                ctx.DrawRoundedRectangle(&body_rr, &hairline, 1.0, None);
+                ctx.DrawRoundedRectangle(&body_rr, &hairline, hairline_dip, None);
+                let inset = 1.5 * hairline_dip;
                 let inner = D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F { left: 1.5, top: 1.5, right: cw_dip - 1.5, bottom: ch_dip - 1.5 },
-                    radiusX: r - 1.0, radiusY: r - 1.0,
+                    rect: D2D_RECT_F {
+                        left: inset, top: inset, right: cw_dip - inset, bottom: ch_dip - inset,
+                    },
+                    radiusX: r - inset, radiusY: r - inset,
                 };
                 let rim = vertical(pal.rim_specular, transparent(pal.rim_specular))?;
-                ctx.DrawRoundedRectangle(&inner, &rim, 1.15, None);
+                ctx.DrawRoundedRectangle(&inner, &rim, hairline_dip, None);
                 if active {
-                    let film_stops = pearl_rim_stops(pal).map(stop);
+                    let film_stops = pearl_rim_stops(pal, t).map(stop);
                     let sc = rt.CreateGradientStopCollection(&film_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
-                    let start = D2D_POINT_2F { x: r, y: 1.0 };
-                    let end = D2D_POINT_2F { x: cw_dip - r, y: 1.0 };
+                    let start = D2D_POINT_2F { x: r, y: hairline_dip };
+                    let end = D2D_POINT_2F { x: cw_dip - r, y: hairline_dip };
                     let film = ctx.CreateLinearGradientBrush(
                         &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: start, endPoint: end },
                         None, &sc,
                     )?;
-                    ctx.DrawLine(start, end, &film, 0.85, None);
+                    ctx.DrawLine(start, end, &film, hairline_dip, None);
                 }
 
-                let pts = liquid_orb_contour(ox, oy, orb_r, loudness, t, 44);
+                let pts = liquid_orb_contour(ox, oy, orb_r, effective_loudness, t, 44);
                 let path = build_d2d_closed_path(&dev.d2d_factory, &pts)?;
                 let fill_radial = |dx: f32, dy: f32, origin_x: f32, origin_y: f32,
                                    scale: f32, stops: [(f32, Rgba8); 3]| -> windows::core::Result<()> {
@@ -1509,7 +1750,7 @@ mod win_capsule {
                         (1.0, transparent(c)),
                     ])
                 };
-                for lobe in pearl_lobes(pal, t) {
+                for lobe in pearl_lobes(pal, t, active) {
                     glow(lobe.x, lobe.y, lobe.radius, lobe.color)?;
                 }
                 glow(-0.08, -0.12, 0.62, Rgba8(255, 254, 250, 136))?;
@@ -1528,14 +1769,14 @@ mod win_capsule {
             }
 
             let wave_width = if listening { 42.0 } else { 0.0 };
-            let badge_width = if badge.is_some() { 52.0 } else { 12.0 };
+            let badge_width = if listening { self.hotkey_width } else if badge.is_some() { 36.0 } else { 12.0 };
             let content_left = ox + orb_r + 12.0;
             let text_left = content_left + wave_width;
             let text_right = cw_dip - badge_width - 14.0;
             if !is_dot && text_right >= text_left + 20.0 {
                 if listening {
                     let wave_colors = pearl_wave_colors(pal);
-                    let bars = waveform_bar_heights(loudness, t);
+                    let bars = waveform_bar_heights(effective_loudness, t);
                     if let (Ok(wbrush), Ok(style)) = (
                         ctx.CreateSolidColorBrush(&d2d_color(wave_colors[0]), None),
                         dev.d2d_factory.CreateStrokeStyle(
@@ -1551,7 +1792,11 @@ mod win_capsule {
                         let max_h = ch_dip * 0.42;
                         for (i, &bh_n) in bars.iter().enumerate() {
                             wbrush.SetColor(&d2d_color(wave_colors[i]));
-                            let bh = (max_h * bh_n).max(3.5);
+                            let raw_height = max_h * bh_n;
+                            if !raw_height.is_finite() {
+                                continue;
+                            }
+                            let bh = raw_height.max(3.5);
                             let bx = content_left + (i as f32) * 6.5;
                             ctx.DrawLine(
                                 D2D_POINT_2F { x: bx, y: oy - bh * 0.5 },
@@ -1564,22 +1809,34 @@ mod win_capsule {
                     }
                 }
 
-                if let Ok(tbrush) = ctx.CreateSolidColorBrush(&d2d_color(pal.text_primary), None) {
-                    let wide = to_wide(&label);
-                    let slice = &wide[..wide.len().saturating_sub(1)];
-                    ctx.DrawText(
-                        slice,
-                        &dev.text_primary_fmt,
-                        &D2D_RECT_F {
-                            left: text_left,
-                            top: 2.0,
-                            right: text_right,
-                            bottom: ch_dip - 2.0,
-                        },
-                        &tbrush,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
+                let (width, height, _) = state.target_geometry();
+                let (x, _, radius) = pearl_layout(width, height);
+                let available = width - badge_width - 26.0 - x - radius - wave_width;
+                if available.is_finite() && available > 2.0 {
+                    if !self.label_layout.as_ref().is_some_and(|(s, w, _)| s == label && *w == available) {
+                        let measured = measure_text(dev, label, &dev.text_primary_fmt, available, height);
+                        self.label_layout = measured.and_then(|(layout, measured_width)| {
+                            if measured_width.is_finite() && measured_width > available - 2.0 {
+                                let range = DWRITE_TEXT_RANGE {
+                                    startPosition: 0, length: u32::MAX,
+                                };
+                                layout.SetFontSize(14.5 * (available - 2.0) / measured_width, range)?;
+                            }
+                            Ok((label.to_owned(), available, layout))
+                        }).ok();
+                    }
+                    if let (Some((_, _, layout)), Ok(tbrush)) = (
+                        &self.label_layout, ctx.CreateSolidColorBrush(&d2d_color(pal.text_primary), None),
+                    ) {
+                        ctx.PushAxisAlignedClip(&D2D_RECT_F {
+                            left: text_left, top: 2.0, right: text_right, bottom: ch_dip - 2.0,
+                        }, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                        ctx.DrawTextLayout(
+                            D2D_POINT_2F { x: text_left, y: (ch_dip - height) * 0.5 },
+                            layout, &tbrush, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        );
+                        ctx.PopAxisAlignedClip();
+                    }
                 }
 
                 if let Some(btxt) = badge {
@@ -1639,13 +1896,305 @@ mod win_capsule {
         Ok(geo.into())
     }
 
+    fn mic_device_label(raw: Option<&str>) -> &str {
+        raw.map(str::trim).filter(|name| !name.is_empty()).unwrap_or("None detected")
+    }
+
+    fn tray_tooltip(pretty: &str, mic: Option<&str>, cfg: Option<&SttConfig>) -> String {
+        let mic = mic_device_label(mic);
+        let stt = if cfg.is_some() { "Ready" } else { "Not set" };
+        let full = format!("WinGlide Orb ({pretty}) · Mic: {mic} · STT: {stt}");
+        if full.encode_utf16().count() <= 127 {
+            full
+        } else {
+            format!("Mic: {mic}")
+        }
+    }
+
+    fn tooltip_buffer(text: &str) -> [u16; 128] {
+        let mut result = [0; 128];
+        let mut used = 0;
+        for ch in text.chars() {
+            if ch == '\0' || used + ch.len_utf16() > 127 {
+                break;
+            }
+            used += ch.encode_utf16(&mut result[used..]).len();
+        }
+        result
+    }
+
+    struct TrayIconGuard {
+        nid: NOTIFYICONDATAW,
+    }
+
+    impl TrayIconGuard {
+        unsafe fn new(hwnd: HWND, hinst: HINSTANCE, tooltip: &str) -> WinglideResult<Self> {
+            let icon = match LoadImageW(
+                hinst, PCWSTR(std::ptr::without_provenance(1)), IMAGE_ICON,
+                GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR,
+            ) {
+                Ok(handle) => HICON(handle.0),
+                Err(_) => {
+                    let shared = LoadIconW(None, IDI_APPLICATION)
+                        .map_err(|e| WinglideError::PlatformError(format!("LoadIconW: {e}")))?;
+                    CopyIcon(shared)
+                        .map_err(|e| WinglideError::PlatformError(format!("CopyIcon: {e}")))?
+                }
+            };
+            let guard = Self {
+                nid: NOTIFYICONDATAW {
+                    cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                    hWnd: hwnd,
+                    uID: TRAY_ICON_ID,
+                    uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+                    uCallbackMessage: WM_APP_TRAY_ICON,
+                    hIcon: icon,
+                    szTip: tooltip_buffer(tooltip),
+                    ..Default::default()
+                },
+            };
+            guard.add()?;
+            Ok(guard)
+        }
+
+        unsafe fn add(&self) -> WinglideResult<()> {
+            if !Shell_NotifyIconW(NIM_ADD, &self.nid).as_bool() {
+                return Err(WinglideError::PlatformError("Shell_NotifyIconW(NIM_ADD) failed".into()));
+            }
+            Ok(())
+        }
+
+        unsafe fn update_tip(&mut self, tooltip: &str, explorer_restarted: bool) {
+            self.nid.szTip = tooltip_buffer(tooltip);
+            if explorer_restarted || !Shell_NotifyIconW(NIM_MODIFY, &self.nid).as_bool() {
+                if let Err(e) = self.add() {
+                    eprintln!("Tray icon refresh failed: {e}");
+                }
+            }
+        }
+    }
+
+    impl Drop for TrayIconGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = Shell_NotifyIconW(NIM_DELETE, &self.nid);
+                let _ = DestroyIcon(self.nid.hIcon);
+            }
+        }
+    }
+
+    struct PopupMenuGuard(HMENU);
+
+    impl Drop for PopupMenuGuard {
+        fn drop(&mut self) {
+            unsafe { let _ = DestroyMenu(self.0); }
+        }
+    }
+
+    impl PopupMenuGuard {
+        unsafe fn new() -> WinglideResult<Self> {
+            CreatePopupMenu().map(Self)
+                .map_err(|e| WinglideError::PlatformError(format!("CreatePopupMenu: {e}")))
+        }
+
+        unsafe fn append(&self, flags: MENU_ITEM_FLAGS, id: usize, text: &str) -> WinglideResult<()> {
+            let wide = to_wide(text);
+            AppendMenuW(self.0, flags, id, PCWSTR(wide.as_ptr()))
+                .map_err(|e| WinglideError::PlatformError(format!("AppendMenuW: {e}")))
+        }
+
+        unsafe fn attach(&self, child: PopupMenuGuard, label: &str) -> WinglideResult<()> {
+            self.append(MF_POPUP, child.0.0 as usize, label)?;
+            // DestroyMenu on the parent now destroys the attached submenu.
+            std::mem::forget(child);
+            Ok(())
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum TrayMenuCommand {
+        None,
+        Toggle,
+        SelectMic(Option<String>),
+        SelectTheme(GlassThemePreference),
+        ShowSttHint,
+        OpenSoundSettings,
+        RunDemo,
+        Quit,
+    }
+
+    fn checked_menu_flags(checked: bool) -> MENU_ITEM_FLAGS {
+        if checked { MF_STRING | MF_CHECKED } else { MF_STRING }
+    }
+
+    unsafe fn show_tray_menu(
+        hwnd: HWND, pretty: &str, listening: bool, selected_mic_id: Option<&str>,
+        active_theme_pref: GlassThemePreference, cfg: Option<&SttConfig>,
+    ) -> WinglideResult<TrayMenuCommand> {
+        let devices = list_capture_devices();
+        let menu = PopupMenuGuard::new()?;
+        let shortcut = escape_menu_label(pretty);
+        let toggle = if listening {
+            format!("Stop && Send\t{shortcut}")
+        } else {
+            format!("Start Listening\t{shortcut}")
+        };
+        menu.append(MF_STRING, MENU_TOGGLE, &toggle)?;
+        SetMenuDefaultItem(menu.0, MENU_TOGGLE as u32, 0)
+            .map_err(|e| WinglideError::PlatformError(format!("SetMenuDefaultItem: {e}")))?;
+        menu.append(MF_SEPARATOR, 0, "")?;
+
+        let microphone = PopupMenuGuard::new()?;
+        microphone.append(checked_menu_flags(selected_mic_id.is_none()), MENU_MIC_DEFAULT, "System Default")?;
+        if !devices.is_empty() {
+            microphone.append(MF_SEPARATOR, 0, "")?;
+            for (index, device) in devices.iter().take(MAX_MENU_MICS).enumerate() {
+                microphone.append(
+                    checked_menu_flags(selected_mic_id == Some(device.id.as_str())),
+                    MENU_MIC_BASE + index, &device_menu_label(&device.name),
+                )?;
+            }
+        }
+        microphone.append(MF_SEPARATOR, 0, "")?;
+        microphone.append(MF_STRING, MENU_SOUND_SETTINGS, "Open Sound Settings…")?;
+        menu.attach(microphone, "Microphone")?;
+
+        let theme = PopupMenuGuard::new()?;
+        for (id, preference, label) in [
+            (MENU_THEME_AUTO, GlassThemePreference::Auto, "Auto (Windows)"),
+            (MENU_THEME_LIGHT, GlassThemePreference::Light, "Pearl White Glass"),
+            (MENU_THEME_DARK, GlassThemePreference::Dark, "Frosted Graphite"),
+        ] {
+            theme.append(checked_menu_flags(active_theme_pref == preference), id, label)?;
+        }
+        menu.attach(theme, "Theme")?;
+
+        if let Some(cfg) = cfg {
+            let provider = match cfg.provider {
+                SttProvider::Groq => "Groq",
+                SttProvider::Gemini => "Gemini",
+                SttProvider::OpenAiCompat if crate::byok_client::is_loopback_url(&cfg.endpoint_url) => "Local",
+                SttProvider::OpenAiCompat => "OpenAI",
+            };
+            let label = format!("Voice STT: Ready ({provider})");
+            menu.append(MF_STRING | MF_GRAYED, MENU_STT_HINT, &label)?;
+        } else {
+            menu.append(MF_STRING, MENU_STT_HINT, "Voice STT: Setup…")?;
+        }
+        menu.append(MF_STRING, MENU_RUN_DEMO, "Run 10s Visual Demo")?;
+        menu.append(MF_SEPARATOR, 0, "")?;
+        menu.append(MF_STRING, MENU_QUIT, "Quit WinGlide")?;
+
+        let mut cursor = POINT::default();
+        GetCursorPos(&mut cursor)
+            .map_err(|e| WinglideError::PlatformError(format!("GetCursorPos: {e}")))?;
+        let _ = SetForegroundWindow(hwnd);
+        let command = TrackPopupMenu(
+            menu.0, TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON | TPM_NONOTIFY | TPM_RETURNCMD,
+            cursor.x, cursor.y, 0, hwnd, None,
+        ).0 as usize;
+        let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+        Ok(match command {
+            MENU_TOGGLE => TrayMenuCommand::Toggle,
+            MENU_MIC_DEFAULT => TrayMenuCommand::SelectMic(None),
+            MENU_THEME_AUTO => TrayMenuCommand::SelectTheme(GlassThemePreference::Auto),
+            MENU_THEME_LIGHT => TrayMenuCommand::SelectTheme(GlassThemePreference::Light),
+            MENU_THEME_DARK => TrayMenuCommand::SelectTheme(GlassThemePreference::Dark),
+            MENU_STT_HINT if cfg.is_none() => TrayMenuCommand::ShowSttHint,
+            MENU_SOUND_SETTINGS => TrayMenuCommand::OpenSoundSettings,
+            MENU_RUN_DEMO => TrayMenuCommand::RunDemo,
+            MENU_QUIT => TrayMenuCommand::Quit,
+            id if (MENU_MIC_BASE..MENU_MIC_BASE + MAX_MENU_MICS).contains(&id) => {
+                match devices.get(id - MENU_MIC_BASE) {
+                    Some(device) => TrayMenuCommand::SelectMic(Some(device.id.clone())),
+                    None => TrayMenuCommand::None,
+                }
+            }
+            _ => TrayMenuCommand::None,
+        })
+    }
+
+    unsafe fn position_capsule(
+        hwnd: HWND, tree: &mut GlassVisualTree, current_size: (i32, i32), max_size_dip: (f32, f32),
+    ) -> WinglideResult<(f32, i32, i32)> {
+        let (win_w_px, win_h_px) = current_size;
+        let (max_w_dip, max_h_dip) = max_size_dip;
+        let (wx, wy, ww) = foreground_work_area()?;
+        SetWindowPos(
+            hwnd, HWND_TOPMOST, wx + (ww - win_w_px).div_euclid(2), wy,
+            win_w_px, win_h_px, SWP_NOACTIVATE,
+        ).map_err(|e| WinglideError::PlatformError(format!("Move capsule: {e}")))?;
+        let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+        let new_w = (max_w_dip * scale).ceil() as i32;
+        let new_h = (max_h_dip * scale).ceil() as i32;
+        let left = wx + (ww - new_w).div_euclid(2);
+        let top = wy + (12.0 * scale).round() as i32;
+        if (new_w, new_h) != current_size {
+            tree.surface.Resize(SizeInt32 { Width: new_w, Height: new_h })
+                .map_err(|e| WinglideError::PlatformError(format!("Resize capsule surface: {e}")))?;
+        }
+        SetWindowPos(hwnd, HWND_TOPMOST, left, top, new_w, new_h, SWP_NOACTIVATE)
+            .map_err(|e| WinglideError::PlatformError(format!("SetWindowPos: {e}")))?;
+        tree.island.SetOffset(Vector3 {
+            X: (wx - left) as f32 + ww as f32 * 0.5, Y: 0.0, Z: 0.0,
+        }).map_err(|e| WinglideError::PlatformError(format!("Set capsule center: {e}")))?;
+        Ok((scale, new_w, new_h))
+    }
+
+    unsafe fn ensure_capsule_visible(
+        hwnd: HWND, window_visible: &mut bool, timer_active: &mut bool,
+    ) -> WinglideResult<()> {
+        if !*timer_active {
+            if SetTimer(hwnd, TIMER_ANIM_ID, 16, None) == 0 {
+                return Err(WinglideError::PlatformError("Unable to start capsule animation timer".into()));
+            }
+            *timer_active = true;
+        }
+        if !*window_visible {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            *window_visible = true;
+        }
+        Ok(())
+    }
+
+    unsafe fn foreground_work_area() -> WinglideResult<(i32, i32, i32)> {
+        let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return Err(WinglideError::PlatformError("GetMonitorInfoW failed".into()));
+        }
+        let width = info.rcWork.right - info.rcWork.left;
+        if width <= 0 {
+            return Err(WinglideError::PlatformError("Invalid monitor work area".into()));
+        }
+        Ok((info.rcWork.left, info.rcWork.top, width))
+    }
+
     unsafe extern "system" fn capsule_wnd_proc(
         hwnd: HWND,
         msg: u32,
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
+        if TASKBAR_CREATED.get().copied() == Some(msg) {
+            let _ = PostMessageW(hwnd, WM_APP_TASKBAR_CREATED, WPARAM(0), LPARAM(0));
+            return LRESULT(0);
+        }
         match msg {
+            WM_APP_TRAY_ICON if wparam.0 == TRAY_ICON_ID as usize => {
+                let queued = match lparam.0 as u32 {
+                    WM_LBUTTONUP => Some(WM_APP_TRAY_TOGGLE),
+                    WM_RBUTTONUP => Some(WM_APP_TRAY_MENU),
+                    _ => None,
+                };
+                if let Some(message) = queued {
+                    let _ = PostMessageW(hwnd, message, WPARAM(0), LPARAM(0));
+                }
+                return LRESULT(0);
+            }
             WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
             WM_SETTINGCHANGE | WM_DWMCOMPOSITIONCHANGED => {
                 // Nonqueued (sent) broadcast messages bypass GetMessageW's MSG queue; repost a
@@ -1653,7 +2202,7 @@ mod win_capsule {
                 let _ = PostMessageW(hwnd, WM_APP_THEME_REFRESH, WPARAM(0), LPARAM(0));
             }
             WM_CLOSE => {
-                let _ = DestroyWindow(hwnd);
+                PostQuitMessage(0);
                 return LRESULT(0);
             }
             WM_DESTROY => {
@@ -1674,6 +2223,9 @@ mod win_capsule {
         theme_pref: GlassThemePreference,
         stt_cfg: Option<SttConfig>,
     ) -> WinglideResult<serde_json::Value> {
+        let mut prefs = load_orb_prefs();
+        let mut selected_mic_id = prefs.mic_device_id.clone();
+        let mut active_theme_pref = initial_theme_preference(theme_pref, &prefs);
         let _dpi = ThreadPmv2DpiGuard::enter();
         unsafe {
             let com_owned = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
@@ -1698,24 +2250,9 @@ mod win_capsule {
             };
             let _ = RegisterClassW(&wc);
 
-            let fg = GetForegroundWindow();
-            let hmon = MonitorFromWindow(fg, MONITOR_DEFAULTTOPRIMARY);
-            let mut mi = MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            let (wx, wy, ww) = if GetMonitorInfoW(hmon, &mut mi).as_bool() {
-                (
-                    mi.rcWork.left,
-                    mi.rcWork.top,
-                    mi.rcWork.right - mi.rcWork.left,
-                )
-            } else {
-                (0, 0, 1920)
-            };
-
-            let max_w_dip = 360.0f32;
-            let max_h_dip = 60.0f32;
+            let (wx, wy, ww) = foreground_work_area()?;
+            let max_w_dip = 300.0 + 2.0 * SHADOW_PAD_DIP;
+            let max_h_dip = 48.0 + 2.0 * SHADOW_PAD_DIP;
             let win_title = to_wide("WinGlide Glass Orb");
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW
@@ -1727,10 +2264,10 @@ mod win_capsule {
                 PCWSTR(cls.as_ptr()),
                 PCWSTR(win_title.as_ptr()),
                 WS_POPUP,
-                wx + (ww - 360) / 2,
+                wx + (ww - max_w_dip as i32).div_euclid(2),
                 wy + 12,
-                360,
-                60,
+                max_w_dip as i32,
+                max_h_dip as i32,
                 None,
                 None,
                 HINSTANCE::from(hinst),
@@ -1765,9 +2302,9 @@ mod win_capsule {
             let _ = SetWindowDisplayAffinity(hwnd.0 as isize, affinity);
 
             let dpi_px = GetDpiForWindow(hwnd).max(96) as f32;
-            let dpi_scale = dpi_px / 96.0;
-            let win_w_px = (max_w_dip * dpi_scale).ceil() as i32;
-            let win_h_px = (max_h_dip * dpi_scale).ceil() as i32;
+            let mut dpi_scale = dpi_px / 96.0;
+            let mut win_w_px = (max_w_dip * dpi_scale).ceil() as i32;
+            let mut win_h_px = (max_h_dip * dpi_scale).ceil() as i32;
             let window_left = wx + (ww - win_w_px).div_euclid(2);
             let window_top = wy + (12.0 * dpi_scale).round() as i32;
             let center_x_in_window = (wx - window_left) as f32 + ww as f32 * 0.5;
@@ -1777,14 +2314,14 @@ mod win_capsule {
             ).map_err(|e| WinglideError::PlatformError(format!("SetWindowPos: {e}")))?;
 
             let dev = CompDevice::new()?;
-            let mut palette = GlassPalette::resolve(theme_pref);
+            let mut palette = GlassPalette::resolve(active_theme_pref);
             let mut tree = GlassVisualTree::new(
                 &dev,
                 hwnd,
                 palette,
-                win_w_px as u32,
-                win_h_px as u32,
+                (win_w_px as u32, win_h_px as u32),
                 center_x_in_window,
+                pretty,
                 host_backdrop_supported,
             )?;
 
@@ -1802,48 +2339,140 @@ mod win_capsule {
                 }
             }
             let _hk_guard = HotkeyGuard(hwnd);
+            let taskbar_created = RegisterWindowMessageW(windows::core::w!("TaskbarCreated"));
+            if taskbar_created == 0 {
+                return Err(WinglideError::PlatformError("RegisterWindowMessageW(TaskbarCreated) failed".into()));
+            }
+            let _ = TASKBAR_CREATED.set(taskbar_created);
+            let mut mic_name = capture_device_name_for(selected_mic_id.as_deref());
+            let mut tray = TrayIconGuard::new(
+                hwnd, HINSTANCE::from(hinst),
+                &tray_tooltip(pretty, mic_name.as_deref(), stt_cfg.as_ref()),
+            )?;
 
             let mut state = CapsuleVisualState::IdleDot;
             let (iw, ih, ir) = state.target_geometry();
             let mut sp_w = Spring1D::new(iw);
             let mut sp_h = Spring1D::new(ih);
             let mut sp_r = Spring1D::new(ir);
-            tree.update_geometry(iw * dpi_scale, ih * dpi_scale, ir * dpi_scale)
-                .map_err(|e| WinglideError::PlatformError(format!("Initial capsule geometry: {e}")))?;
-            if !tree.paint(&dev, palette, dpi_scale, iw, ih, &state, 0.0) {
-                return Err(WinglideError::PlatformError("Initial capsule paint failed".into()));
-            }
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let mut window_visible = false;
 
             let mut trigger = DualModeTrigger::new();
             let mut mic: Option<MicCaptureHandle> = None;
             let mut loudness = LoudnessTracker::new();
             let mut watch = SignalWatch::new();
             let mut session_id: u64 = 0;
-            let mut steer_paused = false;
+            let mut steer_pause: Option<SteerPause> = None;
             let mut esc_registered = false;
             let mut timer_active = false;
             let mut notice_until: Option<Instant> = None;
-            let (stt_tx, stt_rx) = mpsc::channel::<(u64, Result<String, String>)>();
+            let mut hint_until: Option<Instant> = None;
+            let setup_hint = CapsuleVisualState::Notice {
+                label: "Set GROQ_API_KEY / WINGLIDE_STT_URL".into(),
+            };
+            let (stt_tx, stt_rx) = mpsc::channel::<(u64, Result<RecordedAudio, String>)>();
             let mut animation_time = 0.0f32;
             let mut last_tick = Instant::now();
 
             println!(
-                "WinGlide White Liquid Glass Orb active ({pretty} hold to talk / tap to lock · Esc cancels · Ctrl+C to exit)."
+                "WinGlide Orb in the system tray ({pretty} toggles recording · Esc cancels · Ctrl+C exits)."
             );
 
             let mut msg = MSG::default();
-            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            loop {
+                match GetMessageW(&mut msg, None, 0, 0).0 {
+                    -1 => return Err(WinglideError::PlatformError(format!(
+                        "GetMessageW: {}", windows::core::Error::from_win32()
+                    ))),
+                    0 => break,
+                    _ => {}
+                }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
+                let mut refresh_theme = msg.message == WM_APP_THEME_REFRESH;
+                let mut restart_mic = false;
+                let mut show_stt_hint = false;
+                if matches!(msg.message, WM_APP_TASKBAR_CREATED | WM_APP_TRAY_MENU) {
+                    if mic.is_none() {
+                        mic_name = capture_device_name_for(selected_mic_id.as_deref());
+                    }
+                    tray.update_tip(
+                        &tray_tooltip(pretty, mic_name.as_deref(), stt_cfg.as_ref()),
+                        msg.message == WM_APP_TASKBAR_CREATED,
+                    );
+                }
+                if msg.message == WM_APP_TRAY_MENU {
+                    let command = match show_tray_menu(
+                        hwnd, pretty, mic.is_some(), selected_mic_id.as_deref(), active_theme_pref, stt_cfg.as_ref(),
+                    ) {
+                        Ok(command) => command,
+                        Err(e) => {
+                            eprintln!("Tray menu failed: {e}");
+                            TrayMenuCommand::None
+                        }
+                    };
+                    match command {
+                        TrayMenuCommand::None => {}
+                        TrayMenuCommand::Toggle => {
+                            if let Err(e) = PostMessageW(hwnd, WM_APP_TRAY_TOGGLE, WPARAM(0), LPARAM(0)) {
+                                eprintln!("Post tray toggle failed: {e}");
+                            }
+                        }
+                        TrayMenuCommand::SelectMic(next_id) => {
+                            if selected_mic_id != next_id {
+                                selected_mic_id = next_id;
+                                prefs.mic_device_id = selected_mic_id.clone();
+                                save_orb_prefs(&prefs);
+                                restart_mic = mic.is_some();
+                                drop(mic.take());
+                            }
+                            if mic.is_none() {
+                                mic_name = capture_device_name_for(selected_mic_id.as_deref());
+                                tray.update_tip(&tray_tooltip(pretty, mic_name.as_deref(), stt_cfg.as_ref()), false);
+                            }
+                        }
+                        TrayMenuCommand::SelectTheme(next_pref) => {
+                            active_theme_pref = next_pref;
+                            prefs.theme = Some(next_pref.as_str().to_owned());
+                            save_orb_prefs(&prefs);
+                            refresh_theme = true;
+                        }
+                        TrayMenuCommand::ShowSttHint => show_stt_hint = true,
+                        TrayMenuCommand::OpenSoundSettings => {
+                            let result = ShellExecuteW(
+                                None, w!("open"), w!("ms-settings:sound"), None, None, SW_SHOWNORMAL,
+                            );
+                            let code = result.0 as isize;
+                            if code <= 32 {
+                                eprintln!("Open Sound Settings failed: ShellExecuteW {code}");
+                            }
+                        }
+                        TrayMenuCommand::RunDemo => {
+                            let result = std::env::current_exe().and_then(|exe| {
+                                Command::new(exe)
+                                    .arg("demo")
+                                    .stdin(Stdio::null())
+                                    .stdout(Stdio::null())
+                                    .stderr(Stdio::null())
+                                    .creation_flags(CREATE_NO_WINDOW.0)
+                                    .spawn()
+                            });
+                            match result {
+                                Ok(child) => drop(child),
+                                Err(e) => eprintln!("Unable to launch WinGlide demo: {e}"),
+                            }
+                        }
+                        TrayMenuCommand::Quit => PostQuitMessage(0),
+                    }
+                }
 
-                let now_ms = crate::types::now_epoch_ms();
-                if msg.message == WM_APP_THEME_REFRESH {
-                    let next_palette = GlassPalette::resolve(theme_pref);
+                if refresh_theme {
+                    let next_palette = GlassPalette::resolve(active_theme_pref);
                     match tree.apply_palette(&dev, next_palette) {
                         Ok(()) => {
                             palette = next_palette;
-                            if !tree.paint(&dev, palette, dpi_scale, sp_w.x, sp_h.x, &state, animation_time) {
+                            let visual_state = if hint_until.is_some() { &setup_hint } else { &state };
+                            if window_visible && !tree.paint(&dev, palette, dpi_scale, (sp_w.x, sp_h.x), visual_state, animation_time) {
                                 eprintln!("Capsule theme repaint failed");
                             }
                         }
@@ -1851,110 +2480,103 @@ mod win_capsule {
                     }
                 }
 
-                if msg.message == WM_HOTKEY {
-                    let id = msg.wParam.0 as i32;
-                    if id == HOTKEY_MAIN_ID {
-                        match trigger.on_hotkey_press(now_ms) {
-                            TriggerAction::StartListening => {
-                                notice_until = None;
-                                session_id = session_id.wrapping_add(1);
-                                loudness = LoudnessTracker::new();
-                                watch = SignalWatch::new();
-                                match MicCaptureHandle::start() {
-                                    Ok(h) => {
-                                        let key_still_down =
-                                            (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0;
-                                        let hands_free = trigger.mark_capture_ready(
-                                            crate::types::now_epoch_ms(),
-                                            key_still_down,
-                                        );
-                                        if send_steer_message_pipe(
-                                            STEER_PIPE_NAME,
-                                            &SteerMessage::EditingStarted,
-                                        )
-                                        .is_ok()
-                                        {
-                                            steer_paused = true;
-                                        }
-                                        mic = Some(h);
-                                        state = CapsuleVisualState::Listening {
-                                            loudness: 0.08,
-                                            hands_free,
-                                            status: String::new(),
-                                            dead_mic_warn: false,
-                                        };
-                                        if !esc_registered {
-                                            esc_registered = RegisterHotKey(
-                                                hwnd,
-                                                HOTKEY_ESC_ID,
-                                                HOT_KEY_MODIFIERS(0x4000),
-                                                0x1B,
-                                            )
-                                            .is_ok();
-                                        }
-                                    }
-                                    Err(_) => {
-                                        if steer_paused {
-                                            let _ = send_steer_message_pipe(
-                                                STEER_PIPE_NAME,
-                                                &SteerMessage::EditingCancelled,
-                                            );
-                                            steer_paused = false;
-                                        }
-                                        state = CapsuleVisualState::Notice {
-                                            label: "No microphone found".into(),
-                                        };
-                                        notice_until =
-                                            Some(Instant::now() + Duration::from_millis(1600));
-                                        trigger.on_cancel();
-                                    }
-                                }
-                                if !timer_active {
-                                    last_tick = Instant::now();
-                                    if SetTimer(hwnd, TIMER_ANIM_ID, 16, None) == 0 {
-                                        return Err(WinglideError::PlatformError(
-                                            "Unable to start capsule animation timer".into(),
-                                        ));
-                                    }
-                                    timer_active = true;
-                                }
-                            }
-                            TriggerAction::CommitAndStop => {
-                                if let Some(handle) = mic.take() {
-                                    let (pcm, sr) = handle.finish();
-                                    let sid = session_id;
-                                    let cfg_clone = stt_cfg.clone();
-                                    let tx_c = stt_tx.clone();
-                                    state = CapsuleVisualState::Gliding {
-                                        label: "Transcribing…".into(),
-                                        pulse: 0.35,
-                                    };
-                                    std::thread::spawn(move || {
-                                        let res = process_recorded_audio(pcm, sr, cfg_clone.as_ref());
-                                        let _ = tx_c.send((sid, res));
-                                    });
-                                }
-                            }
-                            _ => {}
-                        }
-                    } else if id == HOTKEY_ESC_ID {
-                        trigger.on_cancel();
-                        mic.take();
+                let toggle_requested = msg.message == WM_APP_TRAY_TOGGLE
+                    || (msg.message == WM_HOTKEY && msg.wParam.0 as i32 == HOTKEY_MAIN_ID);
+                let cancel_requested = msg.message == WM_HOTKEY && msg.wParam.0 as i32 == HOTKEY_ESC_ID;
+                let action = if toggle_requested { trigger.on_hotkey_press() } else { TriggerAction::None };
+                let start_requested = matches!(action, TriggerAction::StartListening);
+                if start_requested || (show_stt_hint && !window_visible) {
+                    (dpi_scale, win_w_px, win_h_px) = position_capsule(
+                        hwnd, &mut tree, (win_w_px, win_h_px), (max_w_dip, max_h_dip),
+                    )?;
+                    sp_w = Spring1D::new(iw);
+                    sp_h = Spring1D::new(ih);
+                    sp_r = Spring1D::new(ir);
+                    animation_time = 0.0;
+                    tree.update_geometry(iw, ih, ir, dpi_scale)
+                        .map_err(|e| WinglideError::PlatformError(format!("Initial capsule geometry: {e}")))?;
+                    if !tree.paint(&dev, palette, dpi_scale, (iw, ih), &CapsuleVisualState::IdleDot, 0.0) {
+                        return Err(WinglideError::PlatformError("Initial capsule paint failed".into()));
+                    }
+                }
+                if start_requested || show_stt_hint {
+                    ensure_capsule_visible(hwnd, &mut window_visible, &mut timer_active)?;
+                }
+                if show_stt_hint {
+                    hint_until = Some(Instant::now() + Duration::from_millis(2800));
+                    last_tick = Instant::now();
+                }
+
+                if start_requested || restart_mic {
+                    notice_until = None;
+                    hint_until = None;
+                    loudness = LoudnessTracker::new();
+                    watch = SignalWatch::new();
+                    if start_requested {
                         session_id = session_id.wrapping_add(1);
-                        let _ = send_steer_message_pipe(
-                            STEER_PIPE_NAME,
-                            &SteerMessage::EditingCancelled,
-                        );
-                        steer_paused = false;
-                        state = CapsuleVisualState::Notice {
-                            label: "Cancelled".into(),
-                        };
-                        notice_until = Some(Instant::now() + Duration::from_millis(850));
-                        if esc_registered {
-                            let _ = UnregisterHotKey(hwnd, HOTKEY_ESC_ID);
-                            esc_registered = false;
+                        steer_pause.take();
+                    }
+                    match MicCaptureHandle::start_for_device(selected_mic_id.as_deref()) {
+                        Ok(handle) => {
+                            mic_name = handle.device_name().map(str::to_owned);
+                            if start_requested {
+                                steer_pause = send_steer_message_pipe(
+                                    STEER_PIPE_NAME, &SteerMessage::EditingStarted,
+                                ).ok().map(|_| SteerPause { committed: false });
+                            }
+                            mic = Some(handle);
+                            state = CapsuleVisualState::Listening {
+                                loudness: 0.08, dead_mic_warn: false,
+                            };
+                            if !esc_registered {
+                                esc_registered = RegisterHotKey(
+                                    hwnd, HOTKEY_ESC_ID, HOT_KEY_MODIFIERS(0x4000), 0x1B,
+                                ).is_ok();
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("Microphone startup failed: {e}");
+                            trigger.on_cancel();
+                            steer_pause.take();
+                            if esc_registered {
+                                let _ = UnregisterHotKey(hwnd, HOTKEY_ESC_ID);
+                                esc_registered = false;
+                            }
+                            mic_name = capture_device_name_for(selected_mic_id.as_deref());
+                            state = CapsuleVisualState::Notice { label: "Microphone unavailable".into() };
+                            notice_until = Some(Instant::now() + Duration::from_millis(1600));
                         }
                     }
+                    tray.update_tip(&tray_tooltip(pretty, mic_name.as_deref(), stt_cfg.as_ref()), false);
+                    last_tick = Instant::now();
+                } else if matches!(action, TriggerAction::CommitAndStop) {
+                    hint_until = None;
+                    if let Some(handle) = mic.take() {
+                        let (pcm, sr) = handle.finish();
+                        let sid = session_id;
+                        let cfg_clone = stt_cfg.clone();
+                        let tx_c = stt_tx.clone();
+                        state = CapsuleVisualState::Gliding {
+                            label: if stt_cfg.is_some() { "Transcribing…" } else { "Checking voice…" }.into(),
+                            pulse: 0.35,
+                        };
+                        std::thread::spawn(move || {
+                            let res = process_recorded_audio(pcm, sr, cfg_clone.as_ref());
+                            let _ = tx_c.send((sid, res));
+                        });
+                    }
+                } else if cancel_requested && (mic.is_some() || matches!(state, CapsuleVisualState::Gliding { .. })) {
+                    hint_until = None;
+                    trigger.on_cancel();
+                    mic.take();
+                    session_id = session_id.wrapping_add(1);
+                    steer_pause.take();
+                    if esc_registered {
+                        let _ = UnregisterHotKey(hwnd, HOTKEY_ESC_ID);
+                        esc_registered = false;
+                    }
+                    state = CapsuleVisualState::Notice { label: "Cancelled".into() };
+                    notice_until = Some(Instant::now() + Duration::from_millis(1500));
                 }
 
                 // Drain completed STT worker replies guarded by monotonic `session_id`
@@ -1962,99 +2584,59 @@ mod win_capsule {
                     if sid != session_id {
                         continue;
                     }
+                    hint_until = None;
                     if esc_registered {
                         let _ = UnregisterHotKey(hwnd, HOTKEY_ESC_ID);
                         esc_registered = false;
                     }
-                    match res {
-                        Ok(text) if !text.trim().is_empty() => {
+                    let mut notice_ms = 1500;
+                    let label = match res {
+                        Ok(RecordedAudio::Transcript(text)) => {
                             let preview: String = text.chars().take(24).collect();
                             match send_steer_message_pipe(
-                                STEER_PIPE_NAME,
-                                &SteerMessage::Committed { text: text.clone() },
+                                STEER_PIPE_NAME, &SteerMessage::Committed { text: text.clone() },
                             ) {
                                 Ok(()) => {
-                                    steer_paused = false;
-                                    state = CapsuleVisualState::Notice {
-                                        label: format!("Sent: {preview}"),
-                                    };
+                                    if let Some(pause) = &mut steer_pause {
+                                        pause.committed = true;
+                                    }
+                                    format!("Sent: {preview}")
                                 }
                                 Err(_) => {
-                                    steer_paused = false;
                                     println!("[winglide orb transcript] {}", text.trim());
-                                    state = CapsuleVisualState::Notice {
-                                        label: format!("Heard: {preview}"),
-                                    };
+                                    format!("Heard: {preview}")
                                 }
                             }
                         }
-                        Ok(_) => {
-                            let _ = send_steer_message_pipe(
-                                STEER_PIPE_NAME,
-                                &SteerMessage::EditingCancelled,
-                            );
-                            steer_paused = false;
-                            state = CapsuleVisualState::Notice {
-                                label: "No speech heard".into(),
-                            };
+                        Ok(RecordedAudio::Silence) => "No speech heard".into(),
+                        Ok(RecordedAudio::SpeechWithoutStt) => {
+                            notice_ms = 2000;
+                            "Mic OK · set STT key".into()
                         }
                         Err(err) => {
-                            let _ = send_steer_message_pipe(
-                                STEER_PIPE_NAME,
-                                &SteerMessage::EditingCancelled,
-                            );
-                            steer_paused = false;
-                            state = CapsuleVisualState::Notice {
-                                label: err.chars().take(28).collect(),
-                            };
+                            eprintln!("Voice transcription failed: {err}");
+                            err.chars().take(44).collect()
                         }
-                    }
-                    notice_until = Some(Instant::now() + Duration::from_millis(1400));
+                    };
+                    steer_pause.take();
+                    state = CapsuleVisualState::Notice { label };
+                    notice_until = Some(Instant::now() + Duration::from_millis(notice_ms));
                 }
 
-                if msg.message == WM_TIMER && msg.wParam.0 == TIMER_ANIM_ID {
+                if timer_active && msg.message == WM_TIMER && msg.wParam.0 == TIMER_ANIM_ID {
                     let now = Instant::now();
                     let elapsed = now.duration_since(last_tick).as_secs_f32();
                     last_tick = now;
+                    if !elapsed.is_finite() {
+                        continue;
+                    }
                     let dt = elapsed.clamp(0.001, 0.1);
                     let spring_dt = dt.min(1.0 / 30.0);
 
-                    // Zero-hook hold-release detection strictly during active Listening frames
-                    if matches!(trigger.state(), crate::voice_input::TriggerState::Holding { .. }) {
-                        let key_down = (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0;
-                        if !key_down {
-                            match trigger.on_hotkey_release(now_ms) {
-                                TriggerAction::EnterHandsFree => {
-                                    if let CapsuleVisualState::Listening { hands_free, .. } = &mut state {
-                                        *hands_free = true;
-                                    }
-                                }
-                                TriggerAction::CommitAndStop => {
-                                    if let Some(handle) = mic.take() {
-                                        let (pcm, sr) = handle.finish();
-                                        let sid = session_id;
-                                        let cfg_clone = stt_cfg.clone();
-                                        let tx_c = stt_tx.clone();
-                                        state = CapsuleVisualState::Gliding {
-                                            label: "Transcribing…".into(),
-                                            pulse: 0.35,
-                                        };
-                                        std::thread::spawn(move || {
-                                            let res = process_recorded_audio(pcm, sr, cfg_clone.as_ref());
-                                            let _ = tx_c.send((sid, res));
-                                        });
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-
-                    if let (Some(ref handle), CapsuleVisualState::Listening { loudness: l_out, dead_mic_warn, .. }) =
+                    if let (Some(handle), CapsuleVisualState::Listening { loudness: l_out, dead_mic_warn }) =
                         (&mic, &mut state)
                     {
-                        let l = loudness.update(handle.live_rms(), dt);
-                        *l_out = l;
+                        *l_out = loudness.update(handle.live_rms(), dt);
                         *dead_mic_warn = watch.observe(handle.live_peak(), dt);
                     }
 
@@ -2069,47 +2651,82 @@ mod win_capsule {
                         }
                     }
 
-                    let (tw, th, tr) = state.target_geometry();
+                    if hint_until.is_some_and(|until| now >= until) {
+                        hint_until = None;
+                    }
+                    let visual_state = if hint_until.is_some() { &setup_hint } else { &state };
+                    let (tw, th, tr) = visual_state.target_geometry();
                     sp_w.set_target(tw);
                     sp_h.set_target(th);
                     sp_r.set_target(tr);
                     let settled = sp_w.step(spring_dt) & sp_h.step(spring_dt) & sp_r.step(spring_dt);
-                    animation_time += spring_dt;
+                    animation_time += dt;
                     tree.update_geometry(
-                        sp_w.x * dpi_scale,
-                        sp_h.x * dpi_scale,
-                        sp_r.x * dpi_scale,
+                        sp_w.x, sp_h.x, sp_r.x, dpi_scale,
                     ).map_err(|e| WinglideError::PlatformError(format!("Animated capsule geometry: {e}")))?;
-                    if !tree.paint(&dev, palette, dpi_scale, sp_w.x, sp_h.x, &state, animation_time) {
+                    if !tree.paint(&dev, palette, dpi_scale, (sp_w.x, sp_h.x), visual_state, animation_time) {
                         eprintln!("Capsule animation paint failed");
                     }
 
-                    // Sleep cleanly at 0.000% CPU as soon as IdleDot spring finishes!
-                    if settled && matches!(state, CapsuleVisualState::IdleDot) && timer_active {
-                        let _ = KillTimer(hwnd, TIMER_ANIM_ID);
+                    if settled && hint_until.is_none() && matches!(state, CapsuleVisualState::IdleDot) {
+                        if window_visible {
+                            let _ = ShowWindow(hwnd, SW_HIDE);
+                            window_visible = false;
+                        }
+                        KillTimer(hwnd, TIMER_ANIM_ID)
+                            .map_err(|e| WinglideError::PlatformError(format!("KillTimer: {e}")))?;
                         timer_active = false;
                     }
                 }
             }
-            let _ = PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE);
+            drop(steer_pause);
+            drop(mic);
             Ok(serde_json::json!({ "ok": true, "status": "exited" }))
         }
+    }
+
+    struct SteerPause {
+        committed: bool,
+    }
+
+    impl Drop for SteerPause {
+        fn drop(&mut self) {
+            if !self.committed {
+                if let Err(e) = send_steer_message_pipe(STEER_PIPE_NAME, &SteerMessage::EditingCancelled) {
+                    eprintln!("Unable to cancel steering edit: {e}");
+                }
+            }
+        }
+    }
+
+    enum RecordedAudio {
+        Silence,
+        SpeechWithoutStt,
+        Transcript(String),
     }
 
     fn process_recorded_audio(
         pcm: Vec<f32>,
         sr: u32,
         stt_cfg: Option<&SttConfig>,
-    ) -> Result<String, String> {
+    ) -> Result<RecordedAudio, String> {
         let mono16 = resample_to_16k_mono(&pcm, sr);
         let Some(trimmed) = trim_silence_p10(&mono16) else {
-            return Ok(String::new());
+            return Ok(RecordedAudio::Silence);
         };
         let Some(cfg) = stt_cfg else {
-            return Err("Set GROQ_API_KEY / OPENAI_API_KEY / WINGLIDE_STT_URL".into());
+            return Ok(RecordedAudio::SpeechWithoutStt);
         };
         let wav = encode_wav_pcm16_mono(&trimmed, TARGET_STT_SAMPLE_RATE);
-        transcribe_wav_bytes(cfg, &wav).map_err(|e| e.to_string())
+        let text = transcribe_wav_bytes(cfg, &wav).map_err(|e| match e {
+            WinglideError::IoError(_) => format!("{} STT request failed", cfg.provider.as_str()),
+            _ => e.to_string(),
+        })?;
+        if text.trim().is_empty() {
+            Ok(RecordedAudio::Silence)
+        } else {
+            Ok(RecordedAudio::Transcript(text))
+        }
     }
 }
 
@@ -2118,31 +2735,110 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tray_menu_labels_are_unicode_safe_and_bounded() {
+        assert_eq!(truncate_menu_label("", 36), "");
+        assert_eq!(truncate_menu_label("Mic", 36), "Mic");
+        assert_eq!(truncate_menu_label("abcd", 4), "abcd");
+        assert_eq!(truncate_menu_label("abcdef", 4), "abc…");
+        assert_eq!(truncate_menu_label("abcdef", 1), "…");
+        assert_eq!(truncate_menu_label("abcdef", 0), "");
+        assert_eq!(truncate_menu_label("麦克风设备", 4), "麦克风…");
+        assert_eq!(truncate_menu_label("🎙️设备名称", 4), "🎙️设…");
+        let result = truncate_menu_label(&"麦".repeat(80), 36);
+        assert_eq!(result.chars().count(), 36);
+        assert!(result.ends_with('…'));
+    }
+
+    #[test]
+    fn tray_menu_labels_escape_win32_mnemonics() {
+        assert_eq!(escape_menu_label("USB & Audio"), "USB && Audio");
+        assert_eq!(escape_menu_label("A&&B"), "A&&&&B");
+        assert_eq!(device_menu_label("Mic\t&\nSpeaker"), "Mic && Speaker");
+        let label = device_menu_label(&format!("{}&XYZ", "a".repeat(34)));
+        assert_eq!(label, format!("{}&&…", "a".repeat(34)));
+    }
+
+    #[test]
+    fn orb_preferences_round_trip_empty_and_populated() {
+        let empty = OrbPrefs::default();
+        assert_eq!(serde_json::from_str::<OrbPrefs>("{}").unwrap(), empty);
+        for prefs in [empty, OrbPrefs {
+            mic_device_id: Some("{capture-endpoint-α}".into()), theme: Some("dark".into()),
+        }] {
+            let encoded = serde_json::to_string(&prefs).unwrap();
+            let restored: OrbPrefs = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(restored.normalized(), prefs);
+        }
+    }
+
+    #[test]
+    fn orb_preferences_discard_only_invalid_ids() {
+        for id in ["", "   ", "mic\0other"] {
+            let json = serde_json::json!({"mic_device_id": id, "theme": "light"});
+            let prefs = serde_json::from_value::<OrbPrefs>(json).unwrap().normalized();
+            assert_eq!(prefs.mic_device_id, None);
+            assert_eq!(prefs.theme.as_deref(), Some("light"));
+        }
+    }
+
+    #[test]
+    fn orb_theme_precedence_preserves_explicit_cli_overrides() {
+        use GlassThemePreference::{Auto, Dark, Light};
+        let saved = OrbPrefs { mic_device_id: Some("capture-id".into()), theme: Some("dark".into()) };
+        assert_eq!(initial_theme_preference(Auto, &saved), Dark);
+        assert_eq!(initial_theme_preference(Light, &saved), Light);
+        let invalid = OrbPrefs { theme: Some("invalid-theme".into()), ..saved };
+        assert_eq!(initial_theme_preference(Auto, &invalid), Auto);
+        assert_eq!(initial_theme_preference(Light, &invalid), Light);
+        assert_eq!(invalid.mic_device_id.as_deref(), Some("capture-id"));
+    }
+
+    #[test]
+    fn glass_theme_canonical_names_round_trip() {
+        use GlassThemePreference::{Auto, Dark, Light};
+        for preference in [Auto, Light, Dark] {
+            assert_eq!(GlassThemePreference::from_arg(preference.as_str()).unwrap(), preference);
+        }
+    }
+
+    #[test]
     fn spring_expands_smoothly_and_collapses_critically_without_overshoot() {
-        let mut sp = Spring1D::new(50.0);
-        sp.set_target(344.0);
-        let mut max_seen = 50.0f32;
+        let idle = CapsuleVisualState::IdleDot.target_geometry().0;
+        let expanded = CapsuleVisualState::Listening {
+            loudness: 0.0, dead_mic_warn: false,
+        }.target_geometry().0;
+        assert_eq!(idle, 44.0);
+        assert_eq!(expanded, 258.0);
+
+        let mut sp = Spring1D::new(idle);
+        sp.set_target(expanded);
+        let mut max_seen = idle;
         let mut settled = false;
         for _ in 0..120 {
             settled = sp.step(1.0 / 60.0);
+            assert!(sp.x.is_finite());
             max_seen = max_seen.max(sp.x);
             if settled {
                 break;
             }
         }
         assert!(settled, "expand spring must settle");
-        assert!(max_seen > 344.0 && max_seen < 375.0, "subtle <10% organic bloom: {max_seen}");
+        assert!(
+            max_seen > expanded && max_seen < expanded + (expanded - idle) * 0.10,
+            "subtle <10% organic bloom: {max_seen}"
+        );
 
-        sp.set_target(50.0);
-        let mut min_seen = 344.0f32;
+        sp.set_target(idle);
+        let mut min_seen = expanded;
         for _ in 0..120 {
             let done = sp.step(1.0 / 60.0);
+            assert!(sp.x.is_finite());
             min_seen = min_seen.min(sp.x);
             if done {
                 break;
             }
         }
-        assert!(min_seen >= 49.5, "critically damped collapse must never overshoot: {min_seen}");
+        assert!(min_seen >= idle - 0.5, "critically damped collapse must never overshoot: {min_seen}");
     }
 
     #[test]

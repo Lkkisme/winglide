@@ -35,7 +35,7 @@ Third-party vision endpoints can receive screenshots, control descriptions, goal
 
 ## Code Signing Policy
 
-Current release binaries are unsigned. GitHub Actions builds release artifacts and provides GitHub Sigstore Build Provenance. Free Windows Authenticode signing through [SignPath Foundation](https://signpath.org/) is pending enrollment.
+Windows release binaries are currently unsigned. GitHub Actions builds the release artifacts and provides GitHub Sigstore Build Provenance. Verify the downloaded artifacts using their provenance attestations and the published `SHA256SUMS.txt` checksums.
 
 - Project maintainer: @Lkkisme
 - Release reviewer: @Lkkisme

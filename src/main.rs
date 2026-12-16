@@ -27,6 +27,7 @@ fn print_help() {
          STARTUP:\n\
            winglide                   Interactive terminal: 10-second offline demo, then Enter to exit\n\
                                       Piped stdin: MCP server over stdin/stdout\n\
+           winglide orb               Windows system tray; tap Alt+Q to start or stop and send\n\
          \n\
          FLAGS:\n\
            --stdio                    Explicitly run MCP server over stdin/stdout\n\
@@ -47,6 +48,41 @@ fn enable_per_monitor_dpi_v2() {
             SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
         };
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
+#[cfg(windows)]
+fn detach_dedicated_console_if_sole_owner() -> bool {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Console::{
+        FreeConsole, GetConsoleMode, GetConsoleProcessList, GetStdHandle, SetStdHandle,
+        STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+
+    unsafe {
+        let mut pids = [0u32; 4];
+        if GetConsoleProcessList(&mut pids) != 1 {
+            return false;
+        }
+
+        let handles = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|id| {
+            let mut mode = Default::default();
+            let console_backed = GetStdHandle(id)
+                .is_ok_and(|handle| GetConsoleMode(handle, &mut mode).is_ok());
+            (id, console_backed)
+        });
+
+        if FreeConsole().is_err() {
+            return false;
+        }
+
+        let mut reset_ok = true;
+        for (id, console_backed) in handles {
+            if console_backed && SetStdHandle(id, HANDLE::default()).is_err() {
+                reset_ok = false;
+            }
+        }
+        reset_ok
     }
 }
 
@@ -204,6 +240,10 @@ fn main() {
             }
         },
         Some("orb") => {
+            #[cfg(windows)]
+            if !dry_run {
+                detach_dedicated_console_if_sole_owner();
+            }
             let cfg = GlassOrbConfig {
                 hotkey,
                 theme,
@@ -257,7 +297,7 @@ fn main() {
             println!("WinGlide v{SERVER_VERSION} — Windows Desktop MCP Server\n");
             println!("No MCP pipe was attached. Launching the 10-second offline visual demo.\n");
             println!("  winglide init all  — Connect your MCP clients");
-            println!("  winglide orb       — Launch the floating voice orb");
+            println!("  winglide orb       — System tray voice orb (Alt+Q toggle)");
             println!("  winglide --stdio   — Start the MCP server\n");
             let demo_result = run_demo(false, demo_visible);
             match &demo_result {
