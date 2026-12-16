@@ -4,7 +4,7 @@
 
 **AI 不该抢你的鼠标。**
 
-约 3.7 MiB 独立 Rust Windows 桌面 MCP 服务与液态白玻璃语音光球 — 基于官方 UI Automation 在后台操作受支持的桌面应用，无需 Python 或 Electron。
+独立 Rust MCP 服务，基于官方 UI Automation 在后台操控受支持的 Windows 应用，无需 Python 或 Electron。
 
 [English](README.md) · [简体中文](README_CN.md) · [SKILL.md](SKILL.md)
 
@@ -15,13 +15,13 @@
 
 **[下载 Windows x64 (.exe)](https://github.com/Lkkisme/winglide/releases/latest/download/winglide-win32-x64.exe)** · [ARM64](https://github.com/Lkkisme/winglide/releases/latest/download/winglide-win32-arm64.exe) · [Claude Desktop .mcpb](https://github.com/Lkkisme/winglide/releases/latest/download/winglide-win32-x64.mcpb)
 
-<img src="docs/hero_preview.png" alt="WinGlide 液态白玻璃语音光球、后台桌面自动化、弯曲引导箭头与深色模式自适应" width="100%" />
+<img src="docs/hero_preview.gif" alt="WinGlide 珍珠白液态磨砂玻璃语音光球与 Windows 后台桌面自动化，全程不抢鼠标" width="100%" />
 
 </div>
 
 ## 实机演示
 
-<img src="docs/demo_preview.gif" alt="WinGlide 1 倍速真实软件分屏实拍：左侧 Chrome 前景阅读，右侧 Windows 11 计算器（短暂自激活约 90–110 ms 后自动恢复原前景）与 Edge 后台自动操作，鼠标零移动" width="100%" />
+<img src="docs/demo_preview.gif" alt="WinGlide 1 倍速真实软件分屏实拍：左侧 Chrome 里鼠标持续拖拽旋转 3D 街景模型，右侧 Edge 由 WinGlide 画出蓝色弯箭头在后台输入 tiny-skia、搜索 crates.io、打开包详情并切到 Dependencies 依赖页，鼠标始终留在左侧" width="100%" />
 
 ### 真实 Windows 11 主流软件实测边界（v0.1.2，零改装原版应用）
 
@@ -30,9 +30,9 @@
 | **Windows 11 记事本** | 后台输入 76 字符 | **通过 (`background_uia`)** | **`0 px`** | **`96 ms`** | `0` 帧抢焦，纯静默直写 |
 | **Windows 11 计算器** | 连续点击 `7 × 6 =`（4/4） | **通过 (`background_uia`)** | **`0 px`** | **`252–300 ms`** | WinUI 按钮触发后短暂自激活约 90–110 ms，随即自动恢复原前景 |
 | **Windows 11 文件资源管理器** | 点击工具栏按钮（68 控件） | **通过 (`background_uia`)** | **`0 px`** | **`499 ms`** | 短暂自激活后自动恢复原前景 |
-| **Microsoft Edge** | 点击真实网页链接（`example.com`） | **通过 (`background_uia`)** | **`0 px`** | **`365 ms`** | 标准网页链接可直接后台点击 |
+| **Microsoft Edge** | 实时搜索（`crates.io`）、井字棋（`Tic-Tac-Toe`）、电路仿真（`Falstad`） | **通过 (`background_uia`)** | **`0 px`** | **`193–1079 ms`** | 标准网页输入框、链接、原生按钮与菜单均可纯后台操作（触发自激活时自动恢复原前景） |
 | **Microsoft Excel** | 切换功能区选项卡 / 写公式栏 | **选项卡通过** / **公式栏需闪切** | **`0 px`**（选项卡）/ 闪切回退 | **`512 ms`**（选项卡） | 功能区支持纯后台；自绘单元格与公式栏需显式允许前台闪切（带预警闪切并恢复原前景） |
-| **Visual Studio Code** | 点击左侧栏图标（Electron） | **需开启 `allow_foreground_fallback=true`** | 纯后台 `0 px` / 闪切回退 | `1.62 s`（含 `900 ms` 预警） | 先显示 900 ms 琥珀色预警再原子闪切并恢复原前景 |
+| **Visual Studio Code** | 点击左侧栏图标（Electron） | **需开启 `allow_foreground_fallback=true`** | 闪切回退（恢复原前景） | `1.62 s`（含 `900 ms` 预警） | 先显示 900 ms 琥珀色预警再原子闪切并恢复原前景 |
 
 ## 一句话让你的 AI 自动装好
 
@@ -53,7 +53,7 @@ ARM64 用户请将文件名替换为 `winglide-win32-arm64.exe`。如需在运�
 
 **也可以直接双击。** 无参数且连接交互式控制台时，WinGlide 会启动离线演示，结束后按 Enter 退出；通过管道输入或指定 `--stdio` 时则启动 MCP 服务。
 
-本地演练窗口会演示教练箭头、后台输入、`Alt+Q` 修订围栏（Revision Fence）自动丢弃过期的在途决策，以及 `900 ms` 琥珀色接管倒计时（移动鼠标即可取消）。
+本地演练窗口会演示教练箭头、后台输入、模拟 `Alt+Q` 改道以演示修订围栏（Revision Fence）自动丢弃过期的在途决策，以及 `900 ms` 琥珀色接管倒计时（移动鼠标即可取消）。
 
 ```powershell
 .\winglide.exe orb               # 启动顶部珍珠白磨砂玻璃语音/改道光球
@@ -68,18 +68,23 @@ ARM64 用户请将文件名替换为 `winglide-win32-arm64.exe`。如需在运�
 
 WinGlide 支持 Windows 10/11，使用 Windows UI Automation、`PrintWindow`、Windows Graphics Capture、DXGI、Direct2D、DirectWrite 和 WASAPI。
 
+| 后台滑行（`bind_bg`） | 教练引导（`--mode guide`） | 语音改道（`Alt+Q`） |
+| :---: | :---: | :---: |
+| <img src="docs/mode_background.gif" alt="后台滑行模式：鼠标留在 main.rs，后台文档静默完成导出" width="100%" /> | <img src="docs/mode_guide.gif" alt="教练引导模式：蓝色发光弯箭头指向 Export PDF，只指路不误点" width="100%" /> | <img src="docs/mode_voice.gif" alt="语音改道模式：按住 Alt+Q 弹出珍珠白磨砂声波胶囊实时纠偏" width="100%" /> |
+| 优先在后台操控受支持控件，物理鼠标全程归你自由使用。 | 仅绘制弯曲教练箭头与批注气泡，阻止点击与状态修改。 | 在已配置转写的 `winglide_fast_loop` 运行中按住 `Alt+Q` 开口改道。 |
+
 **优先通过受支持的 UI Automation 控件在后台操作。**
 用 `bind_bg` 绑定窗口后，可对支持的控件执行点击、滚动、菜单导航和输入回读。具体支持程度因应用和控件而异。
-遇到自绘画布等需要切换前台的区域，必须显式允许前台回退（`allow_foreground_fallback=true`）。默认提前 900 毫秒显示琥珀色预警，倒计时期间用户操作鼠标或键盘即可取消接管。
+遇到自绘画布等需要切换前台的区域，必须显式允许前台回退（`allow_foreground_fallback=true`）。默认提前 900 毫秒显示琥珀色预警，倒计时期间移动鼠标、点击鼠标主按键或按键即可取消接管。
 
 **教练模式（`--mode guide`）：只提供可视化引导。**
 WinGlide 绘制箭头和说明，通过 `WDA_EXCLUDEFROMCAPTURE` 请求排除浮层捕获，同时阻止点击、按键、启动窗口和修改型脚本。
 
 **DXGI 硬件脏矩形 1:1 局部裁剪：4K 屏不再把小字糊成马赛克。**
-每步上传整张缩放 4K 截屏既浪费视觉 Token，又会让本地的 `7B/8B` Ollama 模型看不清 10 号字。WinGlide 直接读取显卡 DXGI 脏矩形：屏幕变化面积不足三分之一时，只把变化区域按 1:1 原生像素裁出，再叠加控件增量 Diff（`since_epoch`）。
+每步上传整张缩放 4K 截屏既浪费视觉 Token，又会让本地的 `7B/8B` Ollama 模型看不清 10 号字。在不绑定后台窗口的前台 `winglide_fast_loop` 首步之后，WinGlide 会读取显卡 DXGI 脏矩形，在屏幕变化面积不足三分之一时只把变化区域按 1:1 原生像素裁出；同时 `winglide_snapshot` 独立支持按 `since_epoch` 返回控件增量差异。
 
 **珍珠白液态磨砂玻璃语音光球（`winglide orb`）。**
-按住 `Alt+Q` 开口改指令、松手发送，或短按一次免提连说（按 `Esc` 取消）。基于 Windows 11 原生 `HostBackdropBrush` + Direct2D 与事件驱动 WASAPI，默认珍珠白磨砂玻璃（自动跟随系统浅色/深色主题），待机自动停掉渲染定时器与音频流。转写支持本机 Whisper 兼容服务（`WINGLIDE_STT_URL`）、Groq、OpenAI 或 Gemini。
+在已配置语音转写且 `winglide_fast_loop` 运行期间，按住 `Alt+Q` 开口改指令、松手发送，或短按一次免提连说（按 `Esc` 取消）。基于 Windows 11 原生 `HostBackdropBrush` + Direct2D 与事件驱动 WASAPI，默认珍珠白磨砂玻璃（自动跟随系统浅色/深色主题），待机自动停掉渲染定时器与音频流。转写支持本机 Whisper 兼容服务（`WINGLIDE_STT_URL`）、Groq、OpenAI 或 Gemini。
 
 ---
 
@@ -113,9 +118,9 @@ cargo build --release --locked
 
 - **信任模式**：`guide` 只引导、不操作；默认 `review` 对后台启动和识别出的高风险操作（删除、付款、导出、覆盖等）要求按 `Enter` 确认，取消或超时均不执行。`auto` 允许在其余保护措施下自主操作。`--read-only` 阻止修改桌面，与 `guide` 一样，快照时不还原最小化窗口。
 - **密码保护**：WinGlide 拒绝向识别出的密码框自动输入密码，请手动输入。
-- **输入钩子**：实盘 `winglide --stdio` 和 `winglide demo` 使用 `WH_KEYBOARD_LL` 和 `WH_MOUSE_LL` 处理双击 `Esc` 急停、用户输入让权和确认键，不记录或上传钩子捕获的按键。代理无法解除急停，需人工检查后重启服务。`orb` 仅用 `RegisterHotKey`，`--dry-run` 不安装钩子。
+- **输入钩子**：在线运行 `winglide --stdio` 和 `winglide demo` 使用 `WH_KEYBOARD_LL` 和 `WH_MOUSE_LL` 处理双击 `Esc` 急停、用户输入让权和确认键，不记录或上传钩子捕获的按键。代理无法解除急停，需人工检查后重启服务。`orb` 仅用 `RegisterHotKey`，`--dry-run` 不安装钩子。
 - **快照**：默认在内存中将图片返回给 MCP 客户端。`save_image:true` 或 `WINGLIDE_SAVE_CAPTURES=1` 可另存到 `%TEMP%\winglide\captures`；显式 `save_image:false` 优先。
-- **剪贴板隐私与零遥测**：剪贴板粘贴自动写入 Windows 隐私标记，不污染 `Win+V` 历史；普通用户权限运行，零内置遥测。详见 [SECURITY.md](SECURITY.md)。
+- **剪贴板隐私与零遥测**：剪贴板粘贴自动写入 Windows 隐私标记并在粘贴后恢复原有纯文本剪贴板内容，不污染 `Win+V` 历史；普通用户权限运行，零内置遥测。详见 [SECURITY.md](SECURITY.md)。
 
 ---
 
@@ -149,14 +154,14 @@ $env:WINGLIDE_OLLAMA_MODEL = "qwen2.5vl:7b"
 | `winglide_scroll_hotkey` | UIA `ScrollPattern` 滚动或快捷键发送 |
 | `winglide_wait_change` | 等待 DXGI 硬件脏矩形或后台窗口像素变化 |
 | `winglide_pipeline` | 单次 MCP 请求批量执行最多 32 步桌面操作 |
-| `winglide_overlay` | 绘制防录屏弯曲教练箭头、光环、边框、批注气泡或雷达高亮 |
+| `winglide_overlay` | 绘制弯曲教练箭头、光环、边框、批注气泡或雷达高亮（默认请求排除录屏捕获） |
 | `winglide_run_script` | 运行无网络/无文件权限的 Rhai 剧本（含 4 槽 SHA-256 `LoopGuard`）与 `APP.md` 经验脚本 |
 | `winglide_fast_loop` | 基于 DXGI 1:1 脏矩形裁剪与 BYOK / 本地 Ollama 的视觉闭环执行 |
 | `winglide_status` | 读取当前信任模式、绑定窗口、人工让权 / 双击 `Esc` 状态与视觉通道配置 |
 
 ## 应用剧本（`APP.md`）
 
-WinGlide 会将按软件沉淀的轻量操作笔记与可复用 Rhai 片段保存在 `%LOCALAPPDATA%\winglide\playbooks\app\<exe>__<class>\APP.md`（写入时自动脱敏密钥与邮箱）。内置示例参见 [`playbooks/examples/`](playbooks/examples/)（含 `Notepad`、`Calculator` 与 `Excel`）。
+WinGlide 会将按软件沉淀的轻量操作笔记与可复用 Rhai 片段保存在 `%LOCALAPPDATA%\winglide\playbooks\app\<exe>__<class>\APP.md`（写入笔记与脚本时会拒绝包含检测到的密钥或邮箱地址的内容）。内置示例参见 [`playbooks/examples/`](playbooks/examples/)（含 `Notepad`、`Calculator` 与 `Excel`）。
 
 ## 卸载
 

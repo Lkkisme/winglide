@@ -18,7 +18,7 @@ WinGlide runs locally at standard Windows user privileges. Optional vision and t
 4. **Zero Telemetry & User-Configured Endpoints Only**
    - WinGlide includes zero analytics or telemetry. Optional visual/STT requests go solely to endpoints explicitly configured by the user (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `WINGLIDE_STT_URL`, or local `OLLAMA_HOST`).
 5. **Clipboard History Privacy**
-   - Transactional paste marks clipboard entries with `ExcludeClipboardContentFromMonitorProcessing` and `CanIncludeInClipboardHistory = 0` and restores the previous clipboard afterward so automated text stays out of Windows `Win+V` history.
+   - Transactional paste marks clipboard entries with `ExcludeClipboardContentFromMonitorProcessing` and `CanIncludeInClipboardHistory = 0` and restores your previous plain-text clipboard content afterward so automated text stays out of Windows `Win+V` history.
 6. **Input Hook Scope**
    - `winglide orb` uses official `RegisterHotKey` only and installs zero global keyboard/mouse hooks.
    - Live `winglide --stdio` and `winglide demo` install `WH_KEYBOARD_LL` and `WH_MOUSE_LL` for Double-`Esc` emergency stop, human-input yield and confirmation keys. Hook keystrokes are never logged or transmitted. `--dry-run` installs no hooks.
