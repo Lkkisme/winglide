@@ -2,31 +2,75 @@
 
 # WinGlide
 
-**使用 Rust 编写的 Windows 桌面 MCP 服务，支持可视化引导和可选语音光球，可配合 Claude、Codex、Cursor 或本地 Ollama 使用。**
+**AI 不该抢你的鼠标。**
 
-[English](README.md) · [简体中文](README_CN.md)
+约 3.7 MiB 独立 Rust Windows 桌面 MCP 服务与液态白玻璃语音光球 — 基于官方 UI Automation 在后台操作受支持的桌面应用，无需 Python 或 Electron。
+
+[English](README.md) · [简体中文](README_CN.md) · [SKILL.md](SKILL.md)
 
 [![CI](https://github.com/Lkkisme/winglide/actions/workflows/ci.yml/badge.svg)](https://github.com/Lkkisme/winglide/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Lkkisme/winglide?color=2563EB&label=Release)](https://github.com/Lkkisme/winglide/releases)
 [![Platform](https://img.shields.io/badge/Windows-10%2F11%20x64%20%7C%20ARM64-2563EB?logo=windows)](https://github.com/Lkkisme/winglide/releases)
 [![License](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-16A34A)](LICENSE-MIT)
 
-<br/>
-<img src="docs/hero_preview.png" alt="WinGlide 珍珠白液态磨砂玻璃光球、实时声波、弯曲教练箭头与深色自适应" width="100%" />
+**[下载 Windows x64 (.exe)](https://github.com/Lkkisme/winglide/releases/latest/download/winglide-win32-x64.exe)** · [ARM64](https://github.com/Lkkisme/winglide/releases/latest/download/winglide-win32-arm64.exe) · [Claude Desktop .mcpb](https://github.com/Lkkisme/winglide/releases/latest/download/winglide-win32-x64.mcpb)
+
+<img src="docs/hero_preview.png" alt="WinGlide 液态白玻璃语音光球、后台桌面自动化、弯曲引导箭头与深色模式自适应" width="100%" />
 
 </div>
 
-把 Claude Desktop、Codex、Cursor 或 VS Code 接入 Windows 桌面应用，无需另装 Python 或 Node 运行时。
+## 实机演示
 
-**WinGlide** 使用 Rust 编写，以独立的 Windows 10/11 可执行文件分发（x64 约 3.66 MiB，ARM64 预计约 3.2 MiB），基于 UI Automation、`PrintWindow`、Windows Graphics Capture、DXGI、Direct2D 和 WASAPI。
+<img src="docs/demo_preview.gif" alt="WinGlide 1 倍速真实软件分屏实拍：左侧浏览器前景阅读，右侧 Windows 11 计算器与 Edge 后台自动操作且零抢鼠标" width="100%" />
 
----
+### 真实 Windows 11 主流软件实测边界（v0.1.2，零改装原版应用）
+
+| 真实 Windows 11 软件 | 实测动作 | 纯后台模式（禁闪切） | 鼠标位移 | 耗时 | 实测说明 |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| **Windows 11 记事本** | 后台输入 76 字符 | **通过 (`background_uia`)** | **`0 px`** | **`96 ms`** | `0` 帧抢焦，纯静默直写 |
+| **Windows 11 计算器** | 连续点击 `7 × 6 =`（4/4） | **通过 (`background_uia`)** | **`0 px`** | **`252–300 ms`** | WinUI 按钮触发后短暂自激活约 90–110 ms，随即自动恢复原前景 |
+| **Windows 11 文件资源管理器** | 点击工具栏按钮（68 控件） | **通过 (`background_uia`)** | **`0 px`** | **`499 ms`** | 短暂自激活后自动恢复原前景 |
+| **Microsoft Edge** | 点击真实网页链接（`example.com`） | **通过 (`background_uia`)** | **`0 px`** | **`365 ms`** | 标准网页链接可直接后台点击 |
+| **Microsoft Excel** | 切换功能区选项卡 / 写公式栏 | **选项卡通过** / **公式栏需闪切** | **`0 px`**（选项卡）/ 闪切回退 | **`512 ms`**（选项卡） | 功能区支持纯后台；自绘单元格与公式栏需显式允许前台闪切（带预警闪切并恢复原前景） |
+| **Visual Studio Code** | 点击左侧栏图标（Electron） | **需开启 `allow_foreground_fallback=true`** | 纯后台 `0 px` / 闪切回退 | `1.62 s`（含 `900 ms` 预警） | 先显示 900 ms 琥珀色预警再原子闪切并恢复原前景 |
+
+## 一句话让你的 AI 自动装好
+
+```text
+请读取 https://raw.githubusercontent.com/Lkkisme/winglide/main/SKILL.md 并在这台 Windows 电脑上安装配置好 WinGlide。
+```
+
+## 10 秒离线试玩
+
+从上方下载可执行文件，放入空目录。在该目录打开 PowerShell，使用已安装并登录的 GitHub CLI 核验 x64 构建溯源。核验需要联网，演示本身无需联网或 API Key。
+
+```powershell
+gh attestation verify .\winglide-win32-x64.exe --repo Lkkisme/winglide
+if ($? -and $LASTEXITCODE -eq 0) { Rename-Item -LiteralPath .\winglide-win32-x64.exe -NewName winglide.exe -ErrorAction Stop; .\winglide.exe demo } else { throw "构建溯源核验失败" }
+```
+
+ARM64 用户请将两行中的文件名替换为 `winglide-win32-arm64.exe`。也可以对照发布页的 [SHA256SUMS.txt](https://github.com/Lkkisme/winglide/releases/latest/download/SHA256SUMS.txt) 核验文件。
+
+**也可以直接双击。** 核验完成后双击可执行文件；无参数且连接交互式控制台时，WinGlide 会启动离线演示，结束后按 Enter 退出。通过管道输入或指定 `--stdio` 时则启动 MCP 服务。
+
+本地演练窗口会演示教练箭头、后台输入、`Alt+Q` 版本号围栏拦截过期回复和 `900 ms` 琥珀色接管倒计时（可移动鼠标取消）。
+
+```powershell
+.\winglide.exe orb               # 启动顶部珍珠白磨砂玻璃语音/改道光球
+.\winglide.exe preview           # 离线生成页首示意图
+```
+
+录制 `demo` 或 `orb` 时加 `--demo-visible-in-capture`，即可让默认防录屏的浮层和光球入镜。
+
+**实测发布体积：** v0.1.2 x64 实测约 `3.68 MiB`（v0.1.1 ARM64 基线 `3.30 MiB`）。无需 Python、Node 或 Electron。当前 Windows 发布版本尚未进行 Authenticode 签名，提供 GitHub Sigstore 构建溯源证明，SignPath Foundation 免费开源签名仍在等待接入。
 
 ## 核心特性
 
+WinGlide 支持 Windows 10/11，使用 Windows UI Automation、`PrintWindow`、Windows Graphics Capture、DXGI、Direct2D、DirectWrite 和 WASAPI。
+
 **优先通过受支持的 UI Automation 控件在后台操作。**
 用 `bind_bg` 绑定窗口后，可对支持的控件执行点击、滚动、菜单导航和输入回读。具体支持程度因应用和控件而异。
-遇到自绘画布等需要切换前台的区域，必须显式允许前台回退（`allow_foreground_fallback=true`）。默认提前 900 毫秒提示，并在倒计时期间检查用户的鼠标和键盘输入。
+遇到自绘画布等需要切换前台的区域，必须显式允许前台回退（`allow_foreground_fallback=true`）。默认提前 900 毫秒显示琥珀色预警，倒计时期间用户操作鼠标或键盘即可取消接管。
 
 **教练模式（`--mode guide`）：只提供可视化引导。**
 WinGlide 绘制箭头和说明，通过 `WDA_EXCLUDEFROMCAPTURE` 请求排除浮层捕获，同时阻止点击、按键、启动窗口和修改型脚本。
@@ -36,26 +80,6 @@ WinGlide 绘制箭头和说明，通过 `WDA_EXCLUDEFROMCAPTURE` 请求排除浮
 
 **珍珠白液态磨砂玻璃语音光球（`winglide orb`）。**
 按住 `Alt+Q` 开口改指令、松手发送，或短按一次免提连说（按 `Esc` 取消）。基于 Windows 11 原生 `HostBackdropBrush` + Direct2D 与事件驱动 WASAPI，默认珍珠白磨砂玻璃（自动跟随系统浅色/深色主题），待机自动停掉渲染定时器与音频流。转写支持本机 Whisper 兼容服务（`WINGLIDE_STT_URL`）、Groq、OpenAI 或 Gemini。
-
----
-
-## 10 秒离线试玩（不用 API Key，不用联网）
-
-从 [Releases](https://github.com/Lkkisme/winglide/releases/latest) 下载 `winglide-win32-x64.exe`，在下载目录打开 PowerShell 运行以下命令。ARM64 用户请将源文件名替换为 `winglide-win32-arm64.exe`：
-
-```powershell
-Rename-Item -LiteralPath .\winglide-win32-x64.exe -NewName winglide.exe
-.\winglide.exe demo
-```
-
-本地演练窗口会演示教练箭头、后台输入、`Alt+Q` 版本号围栏拦截过期回复和 `900 ms` 接管倒计时（可移动鼠标取消）。
-
-```powershell
-.\winglide.exe orb               # 启动顶部珍珠白磨砂玻璃语音/改道光球
-.\winglide.exe preview           # 本地生成状态预览图
-```
-
-*(录演示视频时加 `--demo-visible-in-capture`，即可让默认防录屏的浮层和光球正常入镜。)*
 
 ---
 
@@ -69,7 +93,7 @@ Rename-Item -LiteralPath .\winglide-win32-x64.exe -NewName winglide.exe
 
 自动扫描本机已安装的客户端，修改前自动留 `.bak` 备份：
 
-- **Claude Desktop**：自动识别常规安装版与微软商店 MSIX 沙箱路径；不想碰命令行可直接下载 Releases 中的 `winglide-win32-x64.mcpb` 双击安装。
+- **Claude Desktop**：自动识别常规安装版与微软商店 MSIX 沙箱路径；不想碰命令行可直接下载 [`winglide-win32-x64.mcpb`](https://github.com/Lkkisme/winglide/releases/latest/download/winglide-win32-x64.mcpb) 双击安装。
 - **Claude Code**（`~/.claude.json`）、**OpenAI Codex CLI**（`~/.codex/config.toml`）、**Cursor**（`~/.cursor/mcp.json`）、**VS Code**（`%APPDATA%\Code\User\mcp.json`）。
 
 运行 `.\winglide.exe doctor` 可检查环境，或自行编译源码：
@@ -88,6 +112,7 @@ cargo build --release --locked
 <img src="docs/architecture.svg" alt="WinGlide 架构图" width="100%" />
 
 - **信任模式**：`guide` 只引导、不操作；默认 `review` 对后台启动和识别出的高风险操作（删除、付款、导出、覆盖等）要求按 `Enter` 确认，取消或超时均不执行。`auto` 允许在其余保护措施下自主操作。`--read-only` 阻止修改桌面，与 `guide` 一样，快照时不还原最小化窗口。
+- **密码保护**：WinGlide 拒绝向识别出的密码框自动输入密码，请手动输入。
 - **输入钩子**：实盘 `winglide --stdio` 和 `winglide demo` 使用 `WH_KEYBOARD_LL` 和 `WH_MOUSE_LL` 处理双击 `Esc` 急停、用户输入让权和确认键，不记录或上传钩子捕获的按键。代理无法解除急停，需人工检查后重启服务。`orb` 仅用 `RegisterHotKey`，`--dry-run` 不安装钩子。
 - **快照**：默认在内存中将图片返回给 MCP 客户端。`save_image:true` 或 `WINGLIDE_SAVE_CAPTURES=1` 可另存到 `%TEMP%\winglide\captures`；显式 `save_image:false` 优先。
 - **剪贴板隐私与零遥测**：剪贴板粘贴自动写入 Windows 隐私标记，不污染 `Win+V` 历史；普通用户权限运行，零内置遥测。详见 [SECURITY.md](SECURITY.md)。
@@ -104,6 +129,8 @@ $env:WINGLIDE_LOCAL_ONLY = "1"
 $env:OLLAMA_HOST = "http://127.0.0.1:11434"
 $env:WINGLIDE_OLLAMA_MODEL = "qwen2.5vl:7b"
 ```
+
+`WINGLIDE_LOCAL_ONLY=1` 将视觉请求限制为回环地址上的 Ollama 或已配置的 OpenAI 兼容服务。使用云端视觉模型或语音转写服务时，请求会在远端处理。
 
 请确保 MCP 服务继承以上变量：从当前终端重启图形客户端，或在客户端中显式配置服务环境。本地模式的语音转写需另设回环地址 `WINGLIDE_STT_URL`。本地限制不约束 MCP 客户端自身的数据处理。
 

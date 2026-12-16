@@ -1,5 +1,6 @@
 //! WinGlide CLI & stdio MCP Server entrypoint.
 
+use std::io::IsTerminal;
 use winglide::glass_capsule::{
     render_capsule_preview_sheet_png, run_glass_orb, GlassOrbConfig, GlassThemePreference,
 };
@@ -23,8 +24,12 @@ fn print_help() {
            winglide autopilot [--hotkey alt+q] [--dry-run]\n\
            winglide preview [--out winglide_preview.png] [--dry-run]\n\
          \n\
+         STARTUP:\n\
+           winglide                   Interactive terminal: 10-second offline demo, then Enter to exit\n\
+                                      Piped stdin: MCP server over stdin/stdout\n\
+         \n\
          FLAGS:\n\
-           --stdio                    Run MCP server over stdin/stdout (default when no subcommand)\n\
+           --stdio                    Explicitly run MCP server over stdin/stdout\n\
            --mode <guide|review|auto> Trust level (default: review — confirms high-risk actions)\n\
            --theme <auto|light|dark>  Glass Orb theme (default: auto — Luminous Pearl White on light desktop)\n\
            --read-only                Physically block all mutating clicks, typing, and scripts\n\
@@ -121,6 +126,13 @@ fn parse_cli(args: &[String]) -> Result<Cli<'_>, String> {
     Ok(cli)
 }
 
+fn should_run_interactive_double_click(
+    cli: &Cli<'_>, raw_args_empty: bool, stdin_is_terminal: bool,
+) -> bool {
+    cli.subcommand.is_none() && raw_args_empty && !cli.stdio && !cli.read_only
+        && !cli.dry_run && stdin_is_terminal
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cli = parse_cli(&args).unwrap_or_else(|message| {
@@ -136,6 +148,9 @@ fn main() {
         return;
     }
     enable_per_monitor_dpi_v2();
+    let interactive_demo = should_run_interactive_double_click(
+        &cli, args.is_empty(), std::io::stdin().is_terminal(),
+    );
     let Cli { dry_run, read_only, demo_visible, json_out, trust_mode, hotkey, theme, out, .. } = cli;
     set_demo_visible_in_capture(demo_visible);
     match cli.subcommand {
@@ -238,6 +253,29 @@ fn main() {
             }
         }
         Some(_) => unreachable!(),
+        None if interactive_demo => {
+            println!("WinGlide v{SERVER_VERSION} — Windows Desktop MCP Server\n");
+            println!("No MCP pipe was attached. Launching the 10-second offline visual demo.\n");
+            println!("  winglide init all  — Connect your MCP clients");
+            println!("  winglide orb       — Launch the floating voice orb");
+            println!("  winglide --stdio   — Start the MCP server\n");
+            let demo_result = run_demo(false, demo_visible);
+            match &demo_result {
+                Ok(_) => println!("Demo finished. Press Enter to exit (or run 'winglide init all' in PowerShell to connect Claude / Codex / Cursor / VS Code)..."),
+                Err(e) => {
+                    eprintln!("winglide demo failed: {e}");
+                    println!("Press Enter to exit.");
+                }
+            }
+            let mut line = String::new();
+            if let Err(e) = std::io::stdin().read_line(&mut line) {
+                eprintln!("winglide: could not read console input: {e}");
+                std::process::exit(1);
+            }
+            if demo_result.is_err() {
+                std::process::exit(1);
+            }
+        }
         None => {
             let mut server = WinglideServer::new(ServerConfig {
                 dry_run,
@@ -256,6 +294,33 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interactive_demo_requires_empty_terminal_invocation() {
+        for (raw, terminal, expected) in [
+            ("", true, true), ("", false, false), ("--stdio", true, false),
+            ("--stdio", false, false), ("--mode review", true, false),
+            ("--mode guide", true, false), ("--mode auto", true, false),
+            ("--read-only", true, false), ("--dry-run", true, false),
+            ("--demo-visible-in-capture", true, false), ("demo", true, false),
+            ("orb", true, false), ("preview", true, false), ("--help", true, false),
+            ("--version", true, false),
+        ] {
+            let args: Vec<String> = raw.split_whitespace().map(String::from).collect();
+            let cli = parse_cli(&args).unwrap();
+            assert_eq!(should_run_interactive_double_click(&cli, args.is_empty(), terminal),
+                expected, "args={raw:?}, terminal={terminal}");
+        }
+    }
+
+    #[test]
+    fn interactive_demo_rejects_explicit_server_and_subcommand_state() {
+        for raw in ["--stdio", "--read-only", "--dry-run", "demo"] {
+            let args: Vec<String> = raw.split_whitespace().map(String::from).collect();
+            let cli = parse_cli(&args).unwrap();
+            assert!(!should_run_interactive_double_click(&cli, true, true), "{raw}");
+        }
+    }
 
     #[test]
     fn cli_validates_before_dispatch() {

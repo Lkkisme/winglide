@@ -1,6 +1,6 @@
 [package]
 name = "winglide"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "Windows desktop automation MCP server with UI Automation, visual guidance, background capture, and optional voice steering."
