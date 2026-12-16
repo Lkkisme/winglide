@@ -15,7 +15,7 @@
 
 **[下载 Windows x64 (.exe)](https://github.com/Lkkisme/winglide/releases/latest/download/winglide-win32-x64.exe)** · [ARM64](https://github.com/Lkkisme/winglide/releases/latest/download/winglide-win32-arm64.exe) · [Claude Desktop .mcpb](https://github.com/Lkkisme/winglide/releases/latest/download/winglide-win32-x64.mcpb)
 
-<img src="docs/hero_preview.gif" alt="WinGlide 珍珠白液态磨砂玻璃语音光球、后台桌面自动化与弯曲教练箭头，全程不抢鼠标" width="100%" />
+<img src="docs/hero_preview.gif" alt="WinGlide 珍珠白液态磨砂玻璃语音光球与 Windows 后台桌面自动化，全程不抢鼠标" width="100%" />
 
 </div>
 

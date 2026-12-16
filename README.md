@@ -15,7 +15,7 @@ Standalone Rust MCP server that automates supported Windows apps in the backgrou
 
 **[Download Windows x64 (.exe)](https://github.com/Lkkisme/winglide/releases/latest/download/winglide-win32-x64.exe)** · [ARM64](https://github.com/Lkkisme/winglide/releases/latest/download/winglide-win32-arm64.exe) · [Claude Desktop .mcpb](https://github.com/Lkkisme/winglide/releases/latest/download/winglide-win32-x64.mcpb)
 
-<img src="docs/hero_preview.gif" alt="WinGlide — luminous pearl-white frosted voice orb, background desktop automation, and curved Coach arrow without hijacking your mouse" width="100%" />
+<img src="docs/hero_preview.gif" alt="WinGlide — luminous pearl-white frosted voice orb and autonomous background Windows desktop automation without hijacking your mouse" width="100%" />
 
 </div>
 
