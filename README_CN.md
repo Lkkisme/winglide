@@ -6,7 +6,7 @@
 
 独立 Rust MCP 服务，基于官方 UI Automation 在后台操控受支持的 Windows 应用，无需 Python 或 Electron。
 
-[English](README.md) · [简体中文](README_CN.md) · [SKILL.md](SKILL.md) · [Website](https://lkkisme.github.io/winglide/)
+[English](README.md) · [简体中文](README_CN.md) · [SKILL.md](SKILL.md) · [Website](https://winglide.dev/)
 
 [![CI](https://github.com/Lkkisme/winglide/actions/workflows/ci.yml/badge.svg)](https://github.com/Lkkisme/winglide/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Lkkisme/winglide?color=2563EB&label=Release)](https://github.com/Lkkisme/winglide/releases)
